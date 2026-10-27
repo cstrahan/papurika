@@ -149,6 +149,21 @@ type Command struct {
 	// get them all without special-casing.
 	ExtraJIDs []string `json:"extra_jids,omitempty"`
 	Targeted  []string `json:"targeted,omitempty"`
+	// Arguments is what the function was called with, as the master recorded
+	// it. Present only when papurika read the job from the master's cache
+	// (`papurika job`, `papurika watch`); a live run does not carry it, since
+	// the caller already knows what it asked for. Without this, `fun` names
+	// cmd.run but not WHICH command.
+	Arguments []any `json:"arguments,omitempty"`
+	// Target and TgtType are the target expression the job was published
+	// with. Same availability as Arguments.
+	Target  string `json:"target,omitempty"`
+	TgtType string `json:"tgt_type,omitempty"`
+	// User is the eauth user that published the job, and StartTime when the
+	// master recorded it (salt's own format, e.g. "2026, Oct 26
+	// 21:07:05.459771"). Same availability as Arguments.
+	User      string   `json:"user,omitempty"`
+	StartTime string   `json:"start_time,omitempty"`
 	Minions   []Minion `json:"minions,omitempty"`
 	// Value is the return of a master-side (runner/wheel) command, verbatim.
 	Value   *json.RawMessage `json:"value,omitempty"`
@@ -205,6 +220,10 @@ func FromResult(res *papurika.Result) Result {
 		cv := Command{
 			Index: i, Client: string(c.Client), Fun: c.Fun,
 			JID: c.JID, ExtraJIDs: c.ExtraJIDs, Targeted: c.Targeted, Retcode: c.Retcode,
+		}
+		if m := c.Meta; m != nil {
+			cv.Arguments, cv.Target, cv.TgtType = m.Arguments, m.Target, m.TgtType
+			cv.User, cv.StartTime = m.User, m.StartTime
 		}
 		ids := make([]string, 0, len(c.Minions))
 		for id := range c.Minions {

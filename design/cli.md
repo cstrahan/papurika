@@ -26,7 +26,7 @@ papurika ping   <tgt>                    # test.ping + up/down classification (C
 papurika submit <tgt> <fun> [args…]     # fire-and-forget → prints jid(s), exits 0 (Client.Submit)
 papurika watch  <jid>…                   # block until jid(s) reach target state, then render (Client.Watch)
 papurika jobs   [--active] [--limit N] [--since DUR|TIME]  # job cache listing; --active = running now (jobs.active)
-papurika job    <jid>                     # one job's full normalized return (Client.Job)
+papurika job    <jid>                     # one job's full normalized return + the master's record of it (Client.Job)
 papurika kill   <jid>                     # saltutil.kill_job (Client.Kill)
 papurika events [--filter <tag>]          # tail the event bus (Client.Events)
 papurika key    list|accept|reject|delete|finger <match>
@@ -130,6 +130,20 @@ papurika key accept 'web*' --output json
 papurika lowstate -f burst.json --output json    # hand-built multi-command lowstate, verbatim
 papurika job 20260627222843908511                # recover a job after a dropped Ctrl-C
 ```
+
+**`job` answers "what was this?", not just "what did it return".** A jid you do
+not recognize raises three questions — what ran, who ran it, and against what —
+and salt answers all of them: `GET /jobs/<jid>` returns `Arguments`, `Target`,
+`Target-type`, `User` and `StartTime` alongside the per-minion results. papurika
+carries them on `CommandResult.Meta`, renders the **call** rather than the bare
+function in the pretty header (`cmd.run 'systemctl restart nginx'`, per §B) and
+puts the rest on a dim line under it. In json/yaml they are `arguments`,
+`target`, `tgt_type`, `user` and `start_time` on the command.
+
+They are present only for a job read from the master's cache (`job`, `watch`).
+A live `run` leaves them unset: the caller already knows what it asked for, and
+inventing a record the master never gave us would blur the line between what
+salt said and what we assumed.
 
 `run` = `submit` + `watch` glued, with the jid carried out on the rendered result
 (§C/§E), not a stderr echo. `watch`/`run` are

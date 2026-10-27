@@ -101,6 +101,84 @@ func renderErrorOnly(w io.Writer, mode outputMode, err error) {
 	}
 }
 
+// funArgs renders a job's arguments the way you would have typed them, for the
+// header. Only a job read from the master's cache has them (CommandResult.Meta).
+//
+// Without this `papurika job <jid>` can say the function was cmd.run but not
+// WHICH command — which is most of what an operator wants from a jid they do
+// not recognize.
+func funArgs(c papurika.CommandResult) string {
+	if c.Meta == nil || len(c.Meta.Arguments) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(c.Meta.Arguments))
+	for _, a := range c.Meta.Arguments {
+		switch v := a.(type) {
+		case string:
+			parts = append(parts, shellQuote(v))
+		case map[string]any:
+			// salt records kwargs as a trailing {"__kwarg__": true, k: v} map.
+			for _, k := range sortedKeys(v) {
+				if k == "__kwarg__" {
+					continue
+				}
+				parts = append(parts, fmt.Sprintf("%s=%v", k, v[k]))
+			}
+		default:
+			parts = append(parts, fmt.Sprintf("%v", v))
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func sortedKeys(m map[string]any) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// shellQuote single-quotes an argument when it contains anything a reader
+// would otherwise misparse, so the header can be copied into a shell.
+func shellQuote(s string) string {
+	if s == "" {
+		return "''"
+	}
+	if !strings.ContainsAny(s, " \t\n'\"\\|&;<>()$`*?[]#~=%") {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// metaLine reports who published the job, against what, and when — the rest of
+// "what is this jid" once the header has said what ran.
+func metaLine(c papurika.CommandResult, g glyphs) string {
+	m := c.Meta
+	if m == nil {
+		return ""
+	}
+	var parts []string
+	if m.User != "" {
+		parts = append(parts, "user "+m.User)
+	}
+	if m.Target != "" {
+		t := shellQuote(m.Target)
+		if m.TgtType != "" && m.TgtType != "glob" {
+			t += " (" + m.TgtType + ")"
+		}
+		parts = append(parts, "target "+t)
+	}
+	if m.StartTime != "" {
+		parts = append(parts, "started "+m.StartTime)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "  " + g.dim(strings.Join(parts, " · "))
+}
+
 // commandJIDs is every jid behind one CommandResult: the primary plus any
 // extras a client-side-batched run merged into it.
 func commandJIDs(c papurika.CommandResult) []string {
@@ -283,18 +361,27 @@ func renderCommand(w io.Writer, c papurika.CommandResult, opts renderOpts, g gly
 	incomplete := c.Reason == papurika.ReasonCanceled ||
 		c.Reason == papurika.ReasonDeadline ||
 		c.Reason == papurika.ReasonStreamFatal
-	head := c.Fun
+	// design/cli.md §B renders the call, not just the function: `cmd.run 'exit
+	// 7'`. Arguments are known only for a job read from the master's cache.
+	call := c.Fun
+	if a := funArgs(c); a != "" {
+		call += " " + a
+	}
+	head := call
 	if jids := commandJIDs(c); len(jids) == 1 {
-		head = fmt.Sprintf("%s  (jid %s)", c.Fun, jids[0])
+		head = fmt.Sprintf("%s  (jid %s)", call, jids[0])
 	} else if len(jids) > 1 {
 		// A client-side-batched run is several jobs behind one merged view.
 		// Naming only the first would make the others unrecoverable.
-		head = fmt.Sprintf("%s  (jids %s)", c.Fun, strings.Join(jids, " "))
+		head = fmt.Sprintf("%s  (jids %s)", call, strings.Join(jids, " "))
 	}
 	if incomplete {
 		head += "  · " + g.yellow("PARTIAL")
 	}
 	fmt.Fprintln(w, head)
+	if line := metaLine(c, g); line != "" {
+		fmt.Fprintln(w, line)
+	}
 
 	switch {
 	case len(c.Minions) > 0:

@@ -119,6 +119,8 @@ func decodeJob(jid string, body []byte) (*JobResult, error) {
 		},
 	}
 
+	jr.Result.Meta = &jr.Meta
+
 	// Per-minion returns from info.Result: {minion: {return, retcode, success}}.
 	if len(info.Result) > 0 {
 		var rm map[string]struct {

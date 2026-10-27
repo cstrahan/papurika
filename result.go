@@ -179,6 +179,17 @@ type CommandResult struct {
 	// local / local_batch: per-minion outcomes (nil for runner/wheel).
 	Minions map[string]MinionResult `json:"minions,omitempty"`
 
+	// Meta is the master's own record of the job — what was run, with which
+	// arguments, by whom, against what, and when.
+	//
+	// Set only when papurika read the job from the master's cache
+	// (Client.Job, and so `papurika job` / `papurika watch`); nil for a live
+	// run, where the caller already knows what it asked for. salt returns all
+	// of it on GET /jobs/<jid>, and without it `papurika job <jid>` could name
+	// the function but not the command: `cmd.run` with no way to see WHICH
+	// command, which is most of what an operator wants from an unfamiliar jid.
+	Meta *JobMeta `json:"meta,omitempty"`
+
 	// runner / wheel: single value (zero for local).
 	Value   RawValue `json:"value,omitempty"`
 	Retcode *int     `json:"retcode,omitempty"`

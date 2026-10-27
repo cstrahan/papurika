@@ -25,6 +25,22 @@ Add entries here as you go, under these headings (drop the ones you don't use):
 ### Security    — vulnerability fixes
 -->
 
+### Added
+
+- **`papurika job <jid>` now shows what was actually run.** salt records the
+  arguments, target, user and start time of every job and returns them on
+  `GET /jobs/<jid>`; papurika decoded them and then discarded them, so a job
+  could be reported as `cmd.run` with no way to see *which* command — the first
+  thing anyone wants from a jid they do not recognize. The pretty output now
+  renders the call (`cmd.run 'systemctl restart nginx'`) and a dim
+  `user … · target … · started …` line beneath it.
+
+  **Schema (additive, v1):** `arguments`, `target`, `tgt_type`, `user` and
+  `start_time` on a command, and `papurika.CommandResult.Meta` in the library.
+  All are present only for a job read from the master's cache (`job`, `watch`);
+  a live `run` leaves them unset rather than synthesizing a record salt never
+  sent.
+
 ## [0.5.0] - 2026-10-23
 
 Hardens the never-lose-a-jid guarantee and turns the JSON output into a real,

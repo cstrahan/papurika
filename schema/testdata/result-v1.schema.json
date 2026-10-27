@@ -10,8 +10,12 @@
       "description": "One command's outcome. A minion-targeting command fills minions; a master-side (runner/wheel) command fills value instead and leaves minions absent. targeted == 0 distinguishes them.",
       "type": "object",
       "properties": {
+        "arguments": {
+          "description": "What the function was called with, as the master recorded it — so `fun` of \"cmd.run\" can be read together with WHICH command. Present only when papurika read the job from the master's cache (`papurika job`, `papurika watch`); a live run omits it, since the caller already knows what it asked for.",
+          "type": "array"
+        },
         "client": {
-          "description": "The salt-api client that ran it (local, local_async, local_batch, runner, wheel, ssh, ...).",
+          "description": "The salt-api client that ran it (local, local_async, local_batch, runner, wheel, ssh, ...). Empty when papurika read the job from the master's cache, which does not record which client published it.",
           "type": "string"
         },
         "extra_jids": {
@@ -44,12 +48,28 @@
           "description": "Command-level return code, when salt reported one.",
           "type": "integer"
         },
+        "start_time": {
+          "description": "When the master recorded the job, in salt's own format (\"2026, Oct 26 21:07:05.459771\") — not RFC 3339. Same availability as arguments.",
+          "type": "string"
+        },
+        "target": {
+          "description": "Target expression the job was published with. Same availability as arguments.",
+          "type": "string"
+        },
         "targeted": {
           "description": "Minion ids the job was dispatched to, as salt reported them.",
           "type": "array",
           "items": {
             "type": "string"
           }
+        },
+        "tgt_type": {
+          "description": "How to interpret target (glob, list, grain, compound, ...). Same availability as arguments.",
+          "type": "string"
+        },
+        "user": {
+          "description": "The eauth user that published the job. Same availability as arguments.",
+          "type": "string"
         },
         "value": {
           "description": "Return of a master-side (runner/wheel) command, verbatim. Any JSON."
