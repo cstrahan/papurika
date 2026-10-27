@@ -32,9 +32,21 @@ papurika events [--filter <tag>]          # tail the event bus (Client.Events)
 papurika key    list|accept|reject|delete|finger <match>
 papurika profiles                        # configured profiles + which one is selected (secrets redacted)
 papurika schema                          # JSON Schema for the result document (no network, no credentials)
-papurika server                          # netapi module, salt version, enabled clients for this endpoint
+papurika server                          # netapi module, salt version, enabled clients, fleet-gather cost
 papurika version                         # version, commit and build date (also --version)
 ```
+
+**`server` also reports what a fleet-wide gather costs here.** The master's
+`timeout` + `gather_job_timeout` is what every non-answering minion costs
+`jobs --active`, `manage.status`, or any `local` run against a fleet with a
+dead host in it — 15s with salt's defaults, ~72s measured in the field — and
+it is the number people assume is 15s when it is not. It is read from
+`wheel config.values`, which returns the master's *entire* configuration;
+papurika takes the two integers and discards the rest, so nothing else is
+stored, rendered, or logged (the transport logs method, path and status, never
+bodies). Needing the wheel client means it is **best-effort**: a disabled or
+denied wheel leaves the values absent with `timeout_error` saying why, and the
+rest of the report is unaffected.
 
 **`profiles` and `schema` are the two commands that touch no network and need
 no credentials.** `schema` prints the JSON Schema (draft 2020-12) for

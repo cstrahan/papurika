@@ -25,6 +25,25 @@ Add entries here as you go, under these headings (drop the ones you don't use):
 ### Security    — vulnerability fixes
 -->
 
+### Added
+
+- **`papurika server` now reports what a fleet-wide gather costs**, reading
+  the master's `timeout` and `gather_job_timeout` and showing their sum:
+  `gather:  timeout 5s + gather_job_timeout 10s = 15s per non-answering
+  minion on a fleet-wide gather`. That sum is the number everyone assumes is
+  15s and often is not, so being able to ask is better than guessing.
+
+  Best-effort: it needs `wheel config.values`, so a disabled or denied wheel
+  client leaves `timeout`/`gather_job_timeout` absent with `timeout_error`
+  explaining why, and the rest of the report is unaffected. `config.values`
+  returns the master's *entire* configuration — which can include
+  `cluster_secret` and `cluster_key_pass` — so papurika extracts the two
+  integers and discards the rest: nothing else is stored on `ServerInfo`,
+  rendered, or logged. Ask for the full config explicitly with
+  `papurika wheel config.values` if you want it.
+
+  Library: `papurika.ServerInfo.Timeout`, `.GatherJobTimeout`, `.TimeoutErr`.
+
 ### Changed
 
 - **Stopped quoting "~15s" as the cost of a fleet-wide gather.** The cost is

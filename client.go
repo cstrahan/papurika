@@ -422,6 +422,21 @@ type ServerInfo struct {
 	SaltVersion string `json:"salt_version,omitempty"`
 	// VersionErr explains an empty SaltVersion.
 	VersionErr string `json:"version_error,omitempty"`
+
+	// Timeout and GatherJobTimeout are the master's own settings, in seconds.
+	// Their SUM is what any fleet-wide gather costs for every minion that does
+	// not answer — `jobs --active`, `manage.status`, a `local` run against a
+	// fleet with a dead host in it. It is 15s only with salt's defaults
+	// (5 + 10); masters in the field have been measured at ~72s, so this is
+	// worth knowing before concluding a command has hung.
+	//
+	// nil when the values could not be read. That is expected, not an error:
+	// it needs the wheel client, which the endpoint may not enable and the
+	// eauth user may not be permitted.
+	Timeout          *int `json:"timeout,omitempty"`
+	GatherJobTimeout *int `json:"gather_job_timeout,omitempty"`
+	// TimeoutErr explains nil timeouts.
+	TimeoutErr string `json:"timeout_error,omitempty"`
 }
 
 // ServerInfo reports what this Client is talking to: which netapi module,
@@ -470,5 +485,45 @@ func (c *Client) ServerInfo(ctx context.Context) (*ServerInfo, error) {
 			info.SaltVersion = s
 		}
 	}
+	c.readGatherCost(ctx, info)
 	return info, nil
+}
+
+// readGatherCost fills Timeout / GatherJobTimeout, best-effort.
+//
+// It reads them from `wheel config.values`, which returns the master's ENTIRE
+// configuration — a few hundred keys that can include `cluster_secret`,
+// `cluster_key_pass` and similar. We pull the two integers we came for and let
+// the rest go: it is never stored on ServerInfo, never rendered, and never
+// logged (the transport logs method, path and status only, never bodies). A
+// caller who actually wants the master config can ask for it explicitly with
+// `papurika wheel config.values`; that should be their decision, not a side
+// effect of asking what the endpoint is.
+//
+// Failure is normal and must not fail the call: the wheel client may be
+// disabled on the endpoint or denied to this eauth user. Then the values are
+// nil and TimeoutErr says why.
+func (c *Client) readGatherCost(ctx context.Context, info *ServerInfo) {
+	res, err := c.Exec(ctx, Wheel("config.values"))
+	if err != nil {
+		info.TimeoutErr = err.Error()
+		return
+	}
+	if len(res.Commands) == 0 {
+		info.TimeoutErr = "no return from wheel config.values"
+		return
+	}
+	var cfg struct {
+		Timeout          *int `json:"timeout"`
+		GatherJobTimeout *int `json:"gather_job_timeout"`
+	}
+	if err := json.Unmarshal(res.Commands[0].Value.Raw(), &cfg); err != nil {
+		info.TimeoutErr = "could not read the master config: " + err.Error()
+		return
+	}
+	if cfg.Timeout == nil && cfg.GatherJobTimeout == nil {
+		info.TimeoutErr = "master config carried neither timeout nor gather_job_timeout"
+		return
+	}
+	info.Timeout, info.GatherJobTimeout = cfg.Timeout, cfg.GatherJobTimeout
 }

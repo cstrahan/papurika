@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cstrahan/papurika"
 	"github.com/cstrahan/papurika/config"
 	"github.com/spf13/cobra"
 	sigsyaml "sigs.k8s.io/yaml"
@@ -276,6 +277,24 @@ func spaces(n int) string {
 	return string(b)
 }
 
+// gatherCostLine renders the master's timeout + gather_job_timeout as the
+// thing an operator actually cares about: how long a fleet-wide command waits
+// on a minion that never answers.
+func gatherCostLine(info *papurika.ServerInfo, g glyphs) string {
+	n := func(p *int) string {
+		if p == nil {
+			return "?"
+		}
+		return strconv.Itoa(*p)
+	}
+	line := fmt.Sprintf("timeout %ss + gather_job_timeout %ss", n(info.Timeout), n(info.GatherJobTimeout))
+	if info.Timeout != nil && info.GatherJobTimeout != nil {
+		sum := *info.Timeout + *info.GatherJobTimeout
+		line += g.dim(fmt.Sprintf(" = %ds per non-answering minion on a fleet-wide gather", sum))
+	}
+	return line
+}
+
 func newServerCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "server",
@@ -315,6 +334,15 @@ func newServerCmd() *cobra.Command {
 				}
 				if len(info.Clients) > 0 {
 					fmt.Fprintf(cmd.OutOrStdout(), "  %s %s\n", g.dim("clients:"), strings.Join(info.Clients, " "))
+				}
+				// The sum is what every fleet-wide gather pays per
+				// non-answering minion, and it is the number people assume is
+				// 15s when it often is not.
+				if info.Timeout != nil || info.GatherJobTimeout != nil {
+					fmt.Fprintf(cmd.OutOrStdout(), "  %s %s\n", g.dim("gather: "), gatherCostLine(info, g))
+				} else if info.TimeoutErr != "" {
+					fmt.Fprintf(cmd.OutOrStdout(), "  %s %s\n", g.dim("gather: "),
+						g.yellow("unknown")+g.dim(" ("+firstLine(info.TimeoutErr)+")"))
 				}
 			case outputYAML:
 				b, err := json.Marshal(info)
