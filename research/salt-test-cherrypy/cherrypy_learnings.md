@@ -863,6 +863,67 @@ encoding. Client-supplied jids (above) are the real remedy.
 
 ---
 
+## `saltutil.running` — the raw material, and the shape needed to replace `jobs.active`
+
+`out/26a_saltutil_running_idle.json`, `out/26b_saltutil_running_busy.json`,
+`out/26c_jobs_active_same_moment.json` (script `26`) — captured 2026-10-27,
+3008.3, two minions.
+
+`jobs.active` fans out `saltutil.running` and inverts the result. Its cost is
+the master's `timeout + gather_job_timeout` for any minion that does not
+answer, and **a client cannot bound it** — `active()` takes no timeout of its
+own. Running the same fan-out as an ordinary `local` job puts it under the
+client's gather window instead, which is the only way to get a partial answer
+out of a fleet with a dead host in it. That needs the per-minion shape, which
+nothing here had recorded: `out/12d` captured the *runner's already-inverted*
+view, not what a minion sends.
+
+**One minion returns a LIST of dicts, one per job it is running:**
+
+```json
+[
+  {
+    "pid": 950,
+    "fun": "cmd.run",
+    "arg": ["sleep 60"],
+    "tgt": "*",
+    "jid": "20261027233423172028",
+    "ret": "",
+    "tgt_type": "glob",
+    "user": "saltdev",
+    "resource_targets": [],
+    "pure_resource_target": false,
+    "minion_is_target": true
+  }
+]
+```
+
+Four things that decide whether a client-side replacement is viable, all
+verified:
+
+- **A minion with nothing running returns `[]`** — an empty *list*, not `{}`
+  and not a no-response string. So "idle" and "did not answer" stay
+  distinguishable without pattern-matching English.
+- **The probe does not see itself.** No `saltutil.running` entry appears in its
+  own output, so a client does not have to filter its own jid out and will not
+  report its own probe as fleet activity.
+- **The metadata is already there.** `fun`, `arg`, `tgt`, `tgt_type` and `user`
+  come back per entry, which is everything `jobs.active` reports *except*
+  `StartTime` and `Returned` — and those are exactly what it pays the
+  per-active-job cache read for. `StartTime` is recoverable for free, because
+  the jid **is** a UTC timestamp. So the inversion costs zero job-cache reads.
+- **The inversion reproduces the runner's answer.** Folding
+  `{minion: [{jid, pid, ...}]}` into `{jid: {minion: pid}}` client-side
+  produced the identical jid set `jobs.active` reported at the same moment.
+
+So a client-side `jobs --active` is a `local` `saltutil.running` plus a fold,
+and it buys what the runner cannot give: the client's own settle window, a
+partial answer naming who did not reply, and streaming progress. What it gives
+up is `Returned` (which needs a `GET /jobs/<jid>` per active jid, and there are
+usually few) and exact parity with whatever `active()` does in a future salt.
+
+---
+
 ## `jobs.active` has a second cost: one job-cache read per active job
 
 The fleet gather below is only half of it. After collecting
