@@ -909,8 +909,12 @@ Two things it is *not*, both checked:
 
 ## Making a dead minion cheap — master-side levers (verified 2026-10-23, 3008.3)
 
-The ~15s a non-responding minion costs every fleet-wide gather is a *master*
-setting, not something a client can route around. What the master does and
+The window a non-responding minion costs every fleet-wide gather is a *master*
+setting, not something a client can route around. **It is `timeout +
+gather_job_timeout`, not a constant** — 15s below because these containers run
+salt's defaults (5 + 10). Do not read the 15s in this document as a property of
+salt; read it as a property of this harness. A production master has been
+measured at **~72s** for the same `jobs.active` call. What the master does and
 does not know:
 
 - **Targeting is key-based, not connection-based.** `_check_glob_minions`
@@ -1008,7 +1012,11 @@ Timed against the one-minion container, `POST / {"client":"runner","fun":"jobs.a
 
 So it returns as soon as every targeted minion has answered, and **any minion
 that does not answer costs the master's full `timeout` + `gather_job_timeout`**
-(5s + 10s by default). It is not a flat floor and it does not scale with fleet
+— 5s + 10s *in this harness*, because that is salt's default; the real figure
+is whatever the master in front of you is configured for. Measured in the
+field: **~72s** on a production master, for a call that returned `no jobs`
+(so the per-active-job cache loop above contributed nothing — the whole 72s was
+this one fan-out). It is not a flat floor and it does not scale with fleet
 size — one dead host is enough to pay the whole window. Most real fleets have
 one, which is the same fact that makes computing liveness ourselves the right
 call.

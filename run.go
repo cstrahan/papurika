@@ -569,7 +569,8 @@ func (c *Client) finish(cr *CommandResult) CommandResult {
 // one that isn't returns {}; an unreachable one doesn't answer (surfaces as a
 // no-response string, i.e. a non-map value). So "still running" == a non-empty
 // map. The probe is bounded server-side (short timeout/gather_job_timeout) so a
-// dead minion in the set can't stall it for salt's ~15s default. A failed probe
+// dead minion in the set can't stall it for the master's full
+// timeout + gather_job_timeout (15s by default, often far more). A failed probe
 // returns the empty set (treat as none-running → settle).
 func (c *Client) findRunning(ctx context.Context, jid string, ids []string) map[string]bool {
 	out := map[string]bool{}

@@ -391,8 +391,13 @@ func newJobsCmd() *cobra.Command {
 			"--active is a live query, not a cache read: it asks every minion what " +
 			"it is running. That is fast when every minion answers (~0.3s), but any " +
 			"minion that does NOT answer costs the master's full timeout + " +
-			"gather_job_timeout — 15s by default, however few are missing. A fleet " +
-			"with dead hosts in it pays that on every call.\n\n" +
+			"gather_job_timeout, however few are missing. That sum is 15s with " +
+			"salt's defaults (timeout 5 + gather_job_timeout 10) but it is whatever " +
+			"THAT master is configured for, and production masters are routinely " +
+			"several times higher. It is also the only lever: jobs.active takes no " +
+			"timeout of its own, so no per-call override can reach it. A fleet with " +
+			"dead hosts in it pays the full window on every call — deleting a stale " +
+			"accepted key removes the cost entirely.\n\n" +
 			"It runs the runner asynchronously and collects the result off the event " +
 			"bus, so that wait does not hold a salt-api worker thread. --timeout " +
 			"bounds how long papurika waits, not the runner, which keeps going on the " +
@@ -424,8 +429,13 @@ func newJobsCmd() *cobra.Command {
 					ctx, cancel = context.WithTimeout(ctx, flagTimeout)
 					defer cancel()
 				}
-				// Say so before blocking: a silent 15s read looks like a hang.
-				fmt.Fprintln(os.Stderr, "papurika: asking every minion what it is running (jobs.active); any minion that does not answer costs ~15s")
+				// Say so before blocking: a silent wait of unknown length looks
+				// like a hang. Do NOT name a number — the cost is the MASTER's
+				// timeout + gather_job_timeout, which is 15s only with salt's
+				// defaults and is routinely several times that in production.
+				// Quoting "~15s" at someone who then waits 72s is worse than
+				// saying nothing, because it tells them the tool is broken.
+				fmt.Fprintln(os.Stderr, activeJobsCostWarning)
 				jobs, jerr := cl.ActiveJobs(ctx)
 				if jerr != nil {
 					// Interrupting us does not stop the runner — it keeps going
@@ -458,6 +468,18 @@ func newJobsCmd() *cobra.Command {
 	c.Flags().Var(since, "since", "only jobs started at or after this point: a duration back from now (2h, 90m) or an ISO 8601 timestamp (2026-10-23, 2026-10-23T14:30:00Z); a timestamp with no zone is read as UTC")
 	return c
 }
+
+// activeJobsCostWarning is printed before `jobs --active` blocks.
+//
+// It names the FORMULA, never a number as if it were the cost. The cost is the
+// master's timeout + gather_job_timeout, which is 15s only with salt's
+// defaults; a production master measured ~72s for this call. An earlier
+// version of this line said "costs ~15s" flat, which is worse than saying
+// nothing — someone who then waits 72s concludes the tool is broken rather
+// than that their master is slow.
+const activeJobsCostWarning = "papurika: asking every minion what it is running (jobs.active); " +
+	"any minion that does not answer costs the master's timeout + gather_job_timeout " +
+	"(15s with salt's defaults, often much more) — bound the wait with --timeout"
 
 // noJobLimit is the default for `papurika jobs --limit`: show everything.
 //

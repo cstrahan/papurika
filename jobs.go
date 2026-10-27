@@ -236,16 +236,23 @@ type ActiveJob struct {
 // **This is not a cache read.** The runner fans out a live saltutil.running to
 // every minion. It returns as soon as they have all answered — measured at
 // ~0.3s against a responsive fleet — but **any minion that does not answer
-// costs the master's full `timeout` + `gather_job_timeout`**, 5s + 10s by
-// default. Measured: one stopped-but-key-accepted minion takes the call from
-// 0.3s to 15.3s. A fleet with dead hosts in it therefore pays ~15s on every
-// call, which is most real fleets — the same fact that makes papurika compute
-// liveness itself rather than asking.
+// costs the master's full `timeout` + `gather_job_timeout`**, however few are
+// missing.
+//
+// That sum is **whatever the master is configured for**, not a constant. With
+// salt's defaults it is 15s (timeout 5 + gather_job_timeout 10), measured as
+// 0.3s → 15.3s with a single stopped-but-key-accepted minion; a production
+// master has been measured at ~72s for the same call. Do not plan around the
+// default. It is also the only lever available: `active()` takes no timeout of
+// its own, so no per-call override reaches it, and a fleet with dead hosts pays
+// the full window every time — which is most real fleets, and the same fact
+// that makes papurika compute liveness itself rather than asking.
 //
 // It runs the runner **asynchronously** and gathers the return off the event
-// bus, so that ~15s is spent waiting on an event rather than holding a
-// cherrypy worker thread hostage — see ExecAsync. A deadline on ctx bounds the
-// wait and still yields the jid.
+// bus, so that window is spent waiting on an event rather than holding a
+// cherrypy worker thread hostage — see ExecAsync. That changes who pays, not
+// how long the master takes: a deadline on ctx is what bounds the wait, and it
+// still yields the jid.
 func (c *Client) ActiveJobs(ctx context.Context) (map[string]ActiveJob, error) {
 	cmd := Runner("jobs.active")
 	cmd.Client = ClientRunnerAsync

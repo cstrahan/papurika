@@ -25,6 +25,20 @@ Add entries here as you go, under these headings (drop the ones you don't use):
 ### Security    — vulnerability fixes
 -->
 
+### Changed
+
+- **Stopped quoting "~15s" as the cost of a fleet-wide gather.** The cost is
+  the *master's* `timeout` + `gather_job_timeout`; 15s is merely what salt's
+  defaults add up to, and it had leaked into the `jobs --active` warning, its
+  `--help`, several library doc comments and the design docs because every
+  local harness runs those defaults. A production master measured **~72s** for
+  the same call — and being told "~15s" while waiting 72s reads as a broken
+  tool rather than a slow master. All of that text now names the formula, and
+  any number it quotes is attributed to salt's defaults. A test keeps it that
+  way. The `--help` also now says what the levers are: `--timeout` bounds how
+  long papurika waits, and deleting a stale accepted key removes the cost at
+  source.
+
 ### Added
 
 - **`papurika job <jid>` now shows what was actually run.** salt records the

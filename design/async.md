@@ -172,8 +172,11 @@ exactly why the client owns its own timing rather than trusting salt's.
 The async rule is not only about `local`. A **runner that touches the fleet is
 a long-running command too**: `jobs.active` fans out a live `saltutil.running`
 to every minion, and any minion that fails to answer costs the master's full
-`timeout + gather_job_timeout` (~15s). Run synchronously, that holds a cherrypy
-worker for the whole window — the exact thing §A exists to avoid.
+`timeout + gather_job_timeout` — **whatever that master is set to**, which is
+15s only with salt's defaults and has been measured at ~72s in production. Run
+synchronously, that holds a cherrypy worker for the whole window — the exact
+thing §A exists to avoid. (Async fixes *who pays*; it cannot shorten the
+master's window. See §G.)
 
 `ExecAsync(ctx, cmd, opts…)` submits `runner_async` / `wheel_async` and gathers
 the return, returning the **same `*Result` sync `Exec` produces** so nothing

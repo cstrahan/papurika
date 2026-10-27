@@ -24,6 +24,11 @@ Reproducible probe + raw captures:
 | `manage.list_state` / `list_not_state` | same as `present` | no | instant | same caveats |
 | **direct `local test.ping`** (not `manage`) | live publish + gather | **yes** | `timeout + gather_job_timeout` | **YES** — this is the authoritative check |
 
+The `~15s` above is **salt's defaults** (`timeout` 5 + `gather_job_timeout` 10),
+which is what these harness containers run. The blocking cost is the sum as the
+*master in front of you* configures it, not a constant: ~72s has been measured
+on a production master. Read every bare `15s` in this document that way.
+
 **Bottom line for the client: compute liveness yourself** — fire a `local`
 `test.ping`, treat a minion as alive only if its return is `true` (not the
 `"Minion did not return…"` string), and derive non-responders as
@@ -53,7 +58,9 @@ return sorted(returned), sorted(not_returned)   # up, down
 ```
 
 - **Blocks** `timeout + gather_job_timeout`. Defaults: `timeout` (master
-  `timeout`, default 5) + `gather_job_timeout` (default 10) ≈ **15s**. Both are
+  `timeout`, default 5) + `gather_job_timeout` (default 10) ≈ **15s** *with
+  salt's defaults* — the real cost is whatever that master sets, and ~72s has
+  been measured in the field. Both are
   overridable as kwargs: `manage.status timeout=5 gather_job_timeout=10`.
 - **The bug (3008.1).** `get_cli_event_returns` is invoked with
   `expect_minions=True` (its default; `salt/client/__init__.py`), so after the

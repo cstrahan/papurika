@@ -16,7 +16,8 @@ import (
 // This matters for any runner that touches the fleet. A sync POST pins a
 // cherrypy worker thread until the runner finishes, and jobs.active — which
 // fans out a live saltutil.running to every minion — takes the master's full
-// timeout + gather_job_timeout (~15s) whenever a single minion fails to answer.
+// timeout + gather_job_timeout whenever a single minion fails to answer — 15s
+// with salt's defaults, and routinely several times that in production.
 // Holding a worker that long is exactly what papurika's async-first rule
 // exists to prevent (design/async.md).
 //
