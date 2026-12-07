@@ -72,8 +72,12 @@ Also valuable: `research/pepper_design_analysis.md` (what we're improving on) an
 ## Release / distribution
 
 Public repo, dual-licensed **MIT OR Apache-2.0** (`LICENSE-MIT`,
-`LICENSE-APACHE`; `LICENSE` is the pointer + contribution clause). Consumed both
-as a Go library and as a binary.
+`LICENSE-APACHE`; `COPYRIGHT` is the pointer + contribution clause). Consumed
+both as a Go library and as a binary. **The pointer file must not be named
+`LICENSE`** — pkg.go.dev classifies every license-named file at the module root
+with `licensecheck` and treats anything under 75% matched coverage as
+`UNKNOWN`, which suppresses the docs for the whole module. See the note at the
+bottom of `COPYRIGHT`.
 
 - **Tagging `v*` cuts a release** via `.github/workflows/release.yml` →
   GoReleaser (`.goreleaser.yaml`): tarballs for linux/darwin × amd64/arm64, deb +

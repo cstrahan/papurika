@@ -12,3 +12,14 @@ Unless you explicitly state otherwise, any contribution intentionally
 submitted for inclusion in papurika by you, as defined in the Apache-2.0
 license, shall be dual licensed as above, without any additional terms or
 conditions.
+
+---
+
+This file is deliberately **not** named `LICENSE`. pkg.go.dev scans every
+license-named file at the module root with github.com/google/licensecheck and
+rejects any whose matched coverage is under 75%, then ANDs the results — a
+pointer file like this one scores ~9%, classifies as `UNKNOWN`, and suppressed
+the package documentation for the whole module even though `LICENSE-MIT` and
+`LICENSE-APACHE` scan at 99%/100%. `COPYRIGHT` is not in pkg.go.dev's
+recognized-filename list, so it is ignored and the two real license files are
+what get classified. Don't rename it back.

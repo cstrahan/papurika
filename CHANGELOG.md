@@ -46,6 +46,22 @@ Add entries here as you go, under these headings (drop the ones you don't use):
 
 ### Changed
 
+- **Renamed the root `LICENSE` pointer file to `COPYRIGHT`** so pkg.go.dev will
+  render the package documentation. The licensing itself is unchanged —
+  `MIT OR Apache-2.0`, with the full texts in `LICENSE-MIT` and
+  `LICENSE-APACHE` as before. pkg.go.dev runs `github.com/google/licensecheck`
+  over every license-named file at the module root, treats any file whose
+  matched coverage is under **75%** as `UNKNOWN`, and then requires *every*
+  such file to be redistributable. Our `LICENSE` was a pointer to the other two
+  plus the contribution clause; it scored **8.7%**, classified as `UNKNOWN`,
+  and sank the whole module into "Documentation not displayed due to license
+  restrictions" even though `LICENSE-MIT` and `LICENSE-APACHE` scan at 98.8%
+  and 100%. `COPYRIGHT` is not in pkg.go.dev's recognized-filename list, so it
+  is skipped and the two real license files are what get classified. The
+  release tarballs and deb/rpm ship `COPYRIGHT` in place of `LICENSE`.
+  (pkg.go.dev caches per module version, so this takes effect from the next
+  tagged release.)
+
 - **Stopped quoting "~15s" as the cost of a fleet-wide gather.** The cost is
   the *master's* `timeout` + `gather_job_timeout`; 15s is merely what salt's
   defaults add up to, and it had leaked into the `jobs --active` warning, its

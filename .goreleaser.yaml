@@ -35,7 +35,7 @@ archives:
     files:
       - README.md
       - CHANGELOG.md
-      - LICENSE
+      - COPYRIGHT
       - LICENSE-MIT
       - LICENSE-APACHE
 
@@ -55,8 +55,8 @@ nfpms:
     file_name_template: >-
       {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
     contents:
-      - src: LICENSE
-        dst: /usr/share/doc/papurika/LICENSE
+      - src: COPYRIGHT
+        dst: /usr/share/doc/papurika/COPYRIGHT
       - src: LICENSE-MIT
         dst: /usr/share/doc/papurika/LICENSE-MIT
       - src: LICENSE-APACHE
