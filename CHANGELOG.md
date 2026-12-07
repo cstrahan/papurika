@@ -25,7 +25,38 @@ Add entries here as you go, under these headings (drop the ones you don't use):
 ### Security    — vulnerability fixes
 -->
 
+## [0.6.0] - 2026-12-07
+
+Answers two questions papurika could already have answered and didn't: *what
+did this job actually run?* and *what is a fleet-wide gather going to cost me
+on this master?* Both were cases of papurika holding the information and
+throwing it away — salt returns a job's arguments, target and user on
+`GET /jobs/<jid>`, and the master will report its own `timeout` and
+`gather_job_timeout` through the wheel client.
+
+The same theme produced a correction: the docs and `--help` had been quoting
+"~15s" as the cost of a gather, which is only true of a master running salt's
+defaults. A production master measured ~72s. Nothing quotes a number as fact
+any more.
+
+Also fixes pkg.go.dev, which was refusing to render the package documentation
+because the root `LICENSE` pointer file could not be classified.
+
 ### Added
+
+- **`papurika job <jid>` now shows what was actually run.** salt records the
+  arguments, target, user and start time of every job and returns them on
+  `GET /jobs/<jid>`; papurika decoded them and then discarded them, so a job
+  could be reported as `cmd.run` with no way to see *which* command — the first
+  thing anyone wants from a jid they do not recognize. The pretty output now
+  renders the call (`cmd.run 'systemctl restart nginx'`) and a dim
+  `user … · target … · started …` line beneath it.
+
+  **Schema (additive, v1):** `arguments`, `target`, `tgt_type`, `user` and
+  `start_time` on a command, and `papurika.CommandResult.Meta` in the library.
+  All are present only for a job read from the master's cache (`job`, `watch`);
+  a live `run` leaves them unset rather than synthesizing a record salt never
+  sent.
 
 - **`papurika server` now reports what a fleet-wide gather costs**, reading
   the master's `timeout` and `gather_job_timeout` and showing their sum:
@@ -46,6 +77,18 @@ Add entries here as you go, under these headings (drop the ones you don't use):
 
 ### Changed
 
+- **Stopped quoting "~15s" as the cost of a fleet-wide gather.** The cost is
+  the *master's* `timeout` + `gather_job_timeout`; 15s is merely what salt's
+  defaults add up to, and it had leaked into the `jobs --active` warning, its
+  `--help`, several library doc comments and the design docs because every
+  local harness runs those defaults. A production master measured **~72s** for
+  the same call — and being told "~15s" while waiting 72s reads as a broken
+  tool rather than a slow master. All of that text now names the formula, and
+  any number it quotes is attributed to salt's defaults. A test keeps it that
+  way. The `--help` also now says what the levers are: `--timeout` bounds how
+  long papurika waits, and deleting a stale accepted key removes the cost at
+  source.
+
 - **Renamed the root `LICENSE` pointer file to `COPYRIGHT`** so pkg.go.dev will
   render the package documentation. The licensing itself is unchanged —
   `MIT OR Apache-2.0`, with the full texts in `LICENSE-MIT` and
@@ -59,36 +102,6 @@ Add entries here as you go, under these headings (drop the ones you don't use):
   and 100%. `COPYRIGHT` is not in pkg.go.dev's recognized-filename list, so it
   is skipped and the two real license files are what get classified. The
   release tarballs and deb/rpm ship `COPYRIGHT` in place of `LICENSE`.
-  (pkg.go.dev caches per module version, so this takes effect from the next
-  tagged release.)
-
-- **Stopped quoting "~15s" as the cost of a fleet-wide gather.** The cost is
-  the *master's* `timeout` + `gather_job_timeout`; 15s is merely what salt's
-  defaults add up to, and it had leaked into the `jobs --active` warning, its
-  `--help`, several library doc comments and the design docs because every
-  local harness runs those defaults. A production master measured **~72s** for
-  the same call — and being told "~15s" while waiting 72s reads as a broken
-  tool rather than a slow master. All of that text now names the formula, and
-  any number it quotes is attributed to salt's defaults. A test keeps it that
-  way. The `--help` also now says what the levers are: `--timeout` bounds how
-  long papurika waits, and deleting a stale accepted key removes the cost at
-  source.
-
-### Added
-
-- **`papurika job <jid>` now shows what was actually run.** salt records the
-  arguments, target, user and start time of every job and returns them on
-  `GET /jobs/<jid>`; papurika decoded them and then discarded them, so a job
-  could be reported as `cmd.run` with no way to see *which* command — the first
-  thing anyone wants from a jid they do not recognize. The pretty output now
-  renders the call (`cmd.run 'systemctl restart nginx'`) and a dim
-  `user … · target … · started …` line beneath it.
-
-  **Schema (additive, v1):** `arguments`, `target`, `tgt_type`, `user` and
-  `start_time` on a command, and `papurika.CommandResult.Meta` in the library.
-  All are present only for a job read from the master's cache (`job`, `watch`);
-  a live `run` leaves them unset rather than synthesizing a record salt never
-  sent.
 
 ## [0.5.0] - 2026-10-23
 
@@ -560,7 +573,8 @@ First public release. Pre-1.0: expect breaking changes while the design settles.
   deadline (exit 124). An unanswered probe is no longer taken as evidence that a
   minion is down.
 
-[Unreleased]: https://github.com/cstrahan/papurika/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/cstrahan/papurika/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/cstrahan/papurika/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/cstrahan/papurika/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/cstrahan/papurika/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/cstrahan/papurika/compare/v0.2.0...v0.3.0
