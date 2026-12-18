@@ -122,6 +122,12 @@ master_url       = "https://salt.example.com:8000"
 user             = "me"
 eauth            = "file"
 password_command = ["pass", "show", "salt/prod"]   # secret never stored in the file
+# A busy master that raised its own timeouts: match them, so papurika does not
+# give up on a working minion sooner than salt would (`papurika server` shows them).
+salt_timeout       = "60s"
+gather_job_timeout = "60s"
+# …or read them from the master instead (needs wheel access; errors if it can't):
+# master_timeouts = true
 ```
 
 Credentials precedence: flags > env (`PAPURIKA_*`) > config > defaults. The
@@ -140,7 +146,9 @@ c, _ := papurika.New("https://salt:8000",
 
 // async-first: submit, then gather over /events + /jobs, robust to SSE gaps
 res, err := c.Run(ctx, papurika.JobSpec{Target: "*", Fun: "test.ping"})
-for _, id := range res.NonResponders() { /* targeted − returned */ }
+for _, id := range res.NonResponders() { /* settled no-response; see MinionResult.Cause */ }
+// after a deadline, these may still be running — Watch res.JIDs() to keep waiting
+for _, id := range res.Pending() { /* … */ }
 
 // fire-and-forget + follow up later
 sub, _ := c.Submit(ctx, papurika.JobSpec{Target: "*", Fun: "state.highstate"})

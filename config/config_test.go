@@ -235,3 +235,71 @@ func TestLoneDefaultProfileNeedsNoDefaultProfileKey(t *testing.T) {
 		t.Errorf("Resolve = %+v", r)
 	}
 }
+
+// Under the XDG spec ~/.config is only the default for XDG_CONFIG_HOME. With
+// the variable set, ~/.config must not be searched -- otherwise pointing it at
+// an empty directory still loads the developer's real config.
+func TestDefaultConfigPathsHonourXDGConfigHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "elsewhere"))
+	paths := DefaultConfigPaths()
+	for _, p := range paths {
+		if p == filepath.Join(home, ".config", "papurika", "config.toml") {
+			t.Errorf("searched ~/.config although XDG_CONFIG_HOME is set: %v", paths)
+		}
+	}
+	if paths[0] != filepath.Join(home, "elsewhere", "papurika", "config.toml") {
+		t.Errorf("first path = %q, want the XDG_CONFIG_HOME one", paths[0])
+	}
+
+	t.Setenv("XDG_CONFIG_HOME", "")
+	if p := DefaultConfigPaths()[0]; p != filepath.Join(home, ".config", "papurika", "config.toml") {
+		t.Errorf("unset XDG_CONFIG_HOME: first path = %q, want ~/.config", p)
+	}
+}
+
+func TestLivenessTimingsResolve(t *testing.T) {
+	path := writeTOML(t, `
+[profiles.busy]
+master_url = "http://m:8000"
+salt_timeout = "60s"
+gather_job_timeout = "45s"
+
+[profiles.auto]
+master_url = "http://m:8000"
+master_timeouts = true
+
+[profiles.both]
+master_url = "http://m:8000"
+master_timeouts = true
+salt_timeout = "60s"
+
+[profiles.bad]
+master_url = "http://m:8000"
+gather_job_timeout = "soon"
+`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := cfg.Resolve("busy", Overrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.SaltTimeout != 60*time.Second || r.GatherJobTimeout != 45*time.Second || r.MasterTimeouts {
+		t.Errorf("busy = %v/%v/%v", r.SaltTimeout, r.GatherJobTimeout, r.MasterTimeouts)
+	}
+	if r, _ := cfg.Resolve("busy", Overrides{MasterTimeouts: true}); !r.MasterTimeouts || r.SaltTimeout != 0 {
+		t.Errorf("--master-timeouts should replace the profile's values: %+v", r)
+	}
+	if r, _ := cfg.Resolve("auto", Overrides{}); !r.MasterTimeouts {
+		t.Error("master_timeouts not resolved")
+	}
+	if _, err := cfg.Resolve("both", Overrides{}); err == nil {
+		t.Error("master_timeouts with explicit timings should be rejected")
+	}
+	if _, err := cfg.Resolve("bad", Overrides{}); err == nil {
+		t.Error("an unparseable gather_job_timeout should be rejected")
+	}
+}

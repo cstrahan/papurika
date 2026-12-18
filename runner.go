@@ -21,11 +21,24 @@ import (
 // Holding a worker that long is exactly what papurika's async-first rule
 // exists to prevent (design/async.md).
 //
+// It takes what Runner and Wheel build: a ClientRunner / ClientWheel command is
+// run as runner_async / wheel_async, its one async counterpart. A
+// minion-targeting client is refused with ErrUnsupported -- use Run.
+//
 // The returned *Result has the same shape sync Exec produces for the same
 // command, so callers and renderers do not branch on how it was obtained. On
 // ctx cancellation the partial Result still carries the jid, so the work stays
 // recoverable.
 func (c *Client) ExecAsync(ctx context.Context, cmd Command, opts ...RunOption) (*Result, error) {
+	// Runner("…") and Wheel("…") build the sync client types. ExecAsync is
+	// async by definition, and each has exactly one async counterpart, so
+	// accept them rather than make every caller re-type the client.
+	switch cmd.Client {
+	case ClientRunner:
+		cmd.Client = ClientRunnerAsync
+	case ClientWheel:
+		cmd.Client = ClientWheelAsync
+	}
 	prefix, err := masterEventPrefix(cmd.Client)
 	if err != nil {
 		return nil, err
@@ -68,7 +81,7 @@ func masterEventPrefix(ct ClientType) (string, error) {
 	case ClientWheelAsync:
 		return "salt/wheel/", nil
 	default:
-		return "", fmt.Errorf("%w: ExecAsync needs an async master client, got %q", ErrUnsupported, ct)
+		return "", fmt.Errorf("%w: ExecAsync runs master-side commands (runner, wheel), got %q; use Run for a minion-targeting job", ErrUnsupported, ct)
 	}
 }
 

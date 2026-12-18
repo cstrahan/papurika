@@ -25,8 +25,98 @@ Add entries here as you go, under these headings (drop the ones you don't use):
 ### Security    — vulnerability fixes
 -->
 
+### Changed
+
+- **A minion is reported as not responding only on evidence, and on the
+  master's own terms.** papurika asks quiet minions whether they are still
+  running the job (`saltutil.find_job`). That check was a synchronous call
+  hard-limited to 2 seconds; a single missed answer settled a minion as
+  `noresponse`, and a check that *failed* settled every pending minion. On a
+  loaded production master (load 25, `timeout: 60`) this reported minions as
+  non-responders that went on to finish with retcode 0. Now:
+  - the check is sent asynchronously and its answers are read off the event
+    bus, waiting `gather_job_timeout` for them (salt's default 10s), after
+    `timeout` of quiet (5s) -- the same two settings, with the same meanings,
+    as salt's own CLI;
+  - a minion is settled only after failing **two consecutive** checks. A dead
+    minion is therefore reported after roughly 2 x (5s + 10s) with the
+    defaults, where it used to take ~19s (15s of quiet plus a ~4s check);
+  - a check that cannot be run is not evidence. Twice in a row (or refused
+    outright), and the run stops with the new reason `liveness_unavailable`
+    and an error that wraps the cause; the minions stay `pending` and the
+    result still names the jid.
+
+  **Migration:** `WithSaltTimeout` / `WithGatherTimeout` (`--salt-timeout` /
+  `--gather-timeout`) now mean salt's `timeout` and `gather_job_timeout`:
+  the quiet period before a check, and how long a check waits for answers.
+  `WithGatherTimeout` used to be the quiet period between checks. If your
+  master raises its timeouts, set the same values: client-wide with the new
+  `WithLivenessTimeouts`, or in the profile as `salt_timeout` /
+  `gather_job_timeout`. Or opt in to reading them from the master with
+  `WithMasterLivenessTimeouts` / `master_timeouts = true` / `--master-timeouts`.
+  Reading them needs the wheel client, so the opt-in is strict: if they cannot
+  be read, the command fails before it submits anything, rather than fall back
+  to defaults that would make the same command behave differently per user.
+  `papurika server` now warns when papurika's timings are shorter than the
+  master's.
+- **`Result.NonResponders()` no longer includes pending minions.** It lists the
+  minions papurika concluded will not return. The new `Result.Pending()` lists
+  those with no outcome yet -- after a deadline, the ones that may still be
+  running the job. **Migration:** if you relied on the old union, use
+  `append(res.NonResponders(), res.Pending()...)`.
+- **`Watch` watches every jid at once and returns an entry for each.** It used
+  to watch them one after another and return at the first jid to hit the
+  deadline, so later jids were missing from the map and one slow jid used up
+  the time for the rest. Each entry's `Reason` now says how its watch ended.
+- **`Client.Kill` sends `saltutil.kill_job` only to the job's pending
+  minions**, as an async list-targeted job, instead of a synchronous publish to
+  `*`. It looks the job up first, and returns an error rather than guessing a
+  target if it cannot. `WithKillOnCancel` likewise kills only the pending
+  minions, fire-and-forget, under its own 10s bound: a Ctrl-C on a one-host job
+  no longer publishes to the whole fleet, or holds the CLI for the master's
+  full gather time. `Kill` gains optional `RunOption`s.
+- **`ExecAsync` accepts the commands `Runner()` and `Wheel()` build**, running
+  them as `runner_async` / `wheel_async`, instead of rejecting them with
+  `ErrUnsupported`.
+- **A runner called with invalid arguments is a failed command.** salt returns
+  its usage text with `success: true`. The new `CommandResult.OK()` treats that
+  (and `success: false`) as a failure, and the v1 `outcome` and the CLI exit
+  code follow it: `outcome: failed`, exit 1. `Success` still says exactly what
+  salt said.
+- **The config search follows the XDG spec:** `~/.config/papurika/config.toml`
+  is read only when `XDG_CONFIG_HOME` is unset. The legacy `~/.papurika.toml` is
+  still read; use `--config` to isolate completely.
+
+### Added
+
+- **`MinionResult.Cause`, and `cause` in the v1 schema and NDJSON `minion`
+  lines**, saying why a minion is `noresponse`: `missing` (absent when the job
+  was published), `unreachable` (did not answer two checks), `lost` (up, but
+  not running the job and no return recorded -- whether it ran is unknown), or
+  `not_sent` (client-side batching never sent it the job). Pretty output says
+  it in words. A new optional field: existing v1 consumers are unaffected.
+- `Result.Minion(id)` for one minion's outcome, `Result.Pending()`,
+  `CommandResult.OK()`, `WithLivenessTimeouts`, `WithMasterLivenessTimeouts`,
+  `DefaultSaltTimeout` / `DefaultGatherJobTimeout`, and the reason
+  `ReasonLivenessUnavailable`.
+- Research captures `27` (the async check, async `kill_job`) and `28` (what an
+  eauth user without `@jobs` can do), and the production write-up in
+  `research/minion-status-and-liveness.md` §7.
+
 ### Fixed
 
+- **Client-side batching no longer drops minions from the result.** A minion
+  that did not answer the discovery ping was left out entirely, so a caller
+  counting failures saw a smaller fleet rather than failed hosts; it is now
+  `noresponse` with cause `not_sent`. A chunk whose submit failed vanished too,
+  and its error was swallowed: its minions are now kept (`not_sent`, or
+  `pending` under that chunk's jid if it may have landed), and the error is
+  returned.
+- **`Watch(…, WatchJobDone)` waited for every minion** unless the first
+  snapshot already had a return; it now stops at the first return that
+  arrives while watching.
+- **A failed submit's result names the jid when the job may exist**, so `Run`
+  never returns an error that mentions a jid without carrying it.
 - **`Run` and `ExecAsync` now honour the caller's deadline while the shared
   event stream is opening.** The stream is opened with a context detached from
   the caller's, so that one job finishing cannot close it under the others --

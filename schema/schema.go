@@ -55,18 +55,33 @@ const Version = "papurika.dev/result/v1"
 // Minion status values. These mirror [papurika.Status] as strings.
 //
 // The distinction that matters most is [StatusPending] vs [StatusNoResponse]:
-// no-response is a *claim* — the gather's settle window elapsed and a
-// saltutil.find_job probe found the minion not running the job — while pending
+// no-response is a *claim* — two saltutil.find_job liveness checks found the
+// minion not running the job, or could not reach it (Cause says which) — while pending
 // is the absence of one, meaning the minion simply has not answered yet. A
 // job-cache read (papurika job <jid>) can only ever produce pending, because
 // GET /jobs/<jid> omits whoever has not returned and says nothing about why.
 // Treating pending as a failure reports a healthy in-flight job as broken.
 const (
 	StatusResponded  = "responded"  // returned a value (check Retcode for success)
-	StatusNoResponse = "noresponse" // probed and found absent
+	StatusNoResponse = "noresponse" // concluded it will not return; see Minion.Cause
 	StatusPending    = "pending"    // no terminal outcome yet
 	StatusError      = "error"      // structured per-minion error
 	StatusNotMatched = "notmatched" // the target matched no minion
+)
+
+// Minion cause values: why a minion is [StatusNoResponse]. They mirror
+// [papurika.Cause]. Like status, the vocabulary is open -- v1 may gain one.
+//
+// They are not interchangeable. [CauseUnreachable] and [CauseLost] both leave
+// it unknown whether the job ran -- the first because the minion could not be
+// asked, the second because it is up and has no record of the job (it never
+// received it, or its return was dropped) -- so check before re-running
+// anything that is not safe to repeat.
+const (
+	CauseMissing     = "missing"     // the master flagged it absent at publish; it never got the job
+	CauseUnreachable = "unreachable" // did not answer two consecutive liveness checks
+	CauseLost        = "lost"        // up, not running the job, and no return recorded
+	CauseNotSent     = "not_sent"    // papurika never sent it the job (client-side batch)
 )
 
 // Summary outcome values.
@@ -179,6 +194,8 @@ type Command struct {
 type Minion struct {
 	ID     string `json:"id"`
 	Status string `json:"status"`
+	// Cause says why, when Status is [StatusNoResponse]; omitted otherwise.
+	Cause string `json:"cause,omitempty"`
 	// Retcode is null when the minion did not report one, which is not the
 	// same as zero — hence the pointer.
 	Retcode *int `json:"retcode"`
@@ -237,7 +254,7 @@ func FromResult(res *papurika.Result) Result {
 				ret = json.RawMessage("null")
 			}
 			cv.Minions = append(cv.Minions, Minion{
-				ID: id, Status: m.Status.String(), Retcode: m.Retcode, Return: ret,
+				ID: id, Status: m.Status.String(), Cause: m.Cause.String(), Retcode: m.Retcode, Return: ret,
 			})
 			v.Summary.Targeted++
 			switch {
@@ -349,6 +366,14 @@ func IsNoMatch(res *papurika.Result) bool {
 	return true
 }
 
+func isMasterSide(ct papurika.ClientType) bool {
+	switch ct {
+	case papurika.ClientRunner, papurika.ClientRunnerAsync, papurika.ClientWheel, papurika.ClientWheelAsync:
+		return true
+	}
+	return false
+}
+
 func outcome(res *papurika.Result, s Summary) string {
 	if s.Targeted == 0 {
 		// A minion-targeting command that matched nothing is "nomatch"
@@ -356,6 +381,13 @@ func outcome(res *papurika.Result, s Summary) string {
 		// minions) is "ok".
 		if IsNoMatch(res) {
 			return OutcomeNoMatch
+		}
+		// A master-side command: its own verdict. CommandResult.OK also
+		// catches salt's invalid-arguments return, which says success:true.
+		for _, c := range res.Commands {
+			if isMasterSide(c.Client) && !c.OK() {
+				return OutcomeFailed
+			}
 		}
 		return OutcomeOK
 	}

@@ -1,0 +1,116 @@
+{
+  "kill_jid": "20261218202203028143_3719f1c368",
+  "killed_jid": "20261218202143777822",
+  "kill_events": [
+    {
+      "t": 0.056,
+      "tag": "salt/job/20261218202203028143_3719f1c368/new",
+      "data": {
+        "data": {
+          "jid": "20261218202203028143_3719f1c368",
+          "tgt_type": "list",
+          "tgt": [
+            "builtin.minion"
+          ],
+          "user": "saltdev",
+          "fun": "saltutil.kill_job",
+          "arg": [
+            "20261218202143777822"
+          ],
+          "minions": [
+            "builtin.minion"
+          ],
+          "missing": [],
+          "_stamp": "2026-12-18T20:22:03.082100+00:00"
+        },
+        "tag": "salt/job/20261218202203028143_3719f1c368/new"
+      }
+    },
+    {
+      "t": 0.065,
+      "tag": "salt/job/20261218202203028143_3719f1c368/publish",
+      "data": {
+        "data": {
+          "fun": "saltutil.kill_job",
+          "arg": [
+            "20261218202143777822"
+          ],
+          "tgt": [
+            "builtin.minion"
+          ],
+          "jid": "20261218202203028143_3719f1c368",
+          "ret": "",
+          "tgt_type": "list",
+          "user": "saltdev",
+          "_stamp": "2026-12-18T20:22:03.092526+00:00"
+        },
+        "tag": "salt/job/20261218202203028143_3719f1c368/publish"
+      }
+    },
+    {
+      "t": 0.095,
+      "tag": "salt/job/20261218202203028143_3719f1c368/ret/builtin.minion",
+      "data": {
+        "data": {
+          "cmd": "_return",
+          "id": "builtin.minion",
+          "success": true,
+          "return": "Signal 9 sent to job 20261218202143777822 at pid 1027",
+          "retcode": 0,
+          "jid": "20261218202203028143_3719f1c368",
+          "fun": "saltutil.kill_job",
+          "fun_args": [
+            "20261218202143777822"
+          ],
+          "user": "saltdev",
+          "_stamp": "2026-12-18T20:22:03.122967+00:00",
+          "ts": 1797625323
+        },
+        "tag": "salt/job/20261218202203028143_3719f1c368/ret/builtin.minion"
+      }
+    }
+  ],
+  "killed_job_events": [
+    {
+      "t": -19.248,
+      "tag": "salt/job/20261218202143777822/new",
+      "data": {
+        "data": {
+          "jid": "20261218202143777822",
+          "tgt_type": "glob",
+          "tgt": "builtin.minion",
+          "user": "saltdev",
+          "fun": "test.sleep",
+          "arg": [
+            40
+          ],
+          "minions": [
+            "builtin.minion"
+          ],
+          "missing": [],
+          "_stamp": "2026-12-18T20:21:43.779008+00:00"
+        },
+        "tag": "salt/job/20261218202143777822/new"
+      }
+    },
+    {
+      "t": -19.238,
+      "tag": "salt/job/20261218202143777822/publish",
+      "data": {
+        "data": {
+          "fun": "test.sleep",
+          "arg": [
+            40
+          ],
+          "tgt": "builtin.minion",
+          "jid": "20261218202143777822",
+          "ret": "",
+          "tgt_type": "glob",
+          "user": "saltdev",
+          "_stamp": "2026-12-18T20:21:43.789439+00:00"
+        },
+        "tag": "salt/job/20261218202143777822/publish"
+      }
+    }
+  ]
+}

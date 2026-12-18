@@ -63,15 +63,16 @@ The gather loop:
    next poll; duplicate late events are harmless.
 6. **Completion (three terminal conditions).** The gather ends on the first of:
    (a) every targeted minion reaches a terminal status
-   (`responded ∪ noResponse == Targeted`) → `ReasonAllReturned`; (b) the
-   **settle window** elapses with returns quiescent → leftover `Pending` minions
-   become `NoResponse` and the run completes **normally** as `ReasonSettled`
-   (this mirrors salt's own `timeout + gather_job_timeout`; a genuinely-down
-   minion lands here → reported as no-response, exit per `--fail` policy, **not** a
-   timeout error); or (c) the hard `ctx` deadline / cancel fires →
-   `ReasonDeadline` / `ReasonCanceled` (§B). We decide **per minion** (partial
-   jobs populate `Result` for responders while down minions stay absent), not by
-   "`return[0]` non-empty."
+   (`responded ∪ noResponse == Targeted`) → `ReasonAllReturned`, or
+   `ReasonSettled` when any of them was settled as no-response by the
+   **liveness checks** (§B) — a normal completion, exit per `--fail` policy,
+   **not** a timeout error; (b) the hard `ctx` deadline / cancel fires →
+   `ReasonDeadline` / `ReasonCanceled`, leftover minions staying `Pending`; or
+   (c) the liveness checks themselves cannot be run →
+   `ReasonLivenessUnavailable` plus an error, leftover minions staying
+   `Pending` (§B). We decide **per minion** (partial jobs populate `Result` for
+   responders while down minions stay absent), not by "`return[0]`
+   non-empty."
 
 ```go
 // Internal driver shared by Run/Watch/Submit-then-gather.
@@ -117,51 +118,123 @@ reconnect trigger. (Thundering-herd note in Open Questions.)
 
 ## B. context.Context & the timeout model
 
-There are **two distinct client-side timers**, and the distinction is the whole
+There are **two distinct client-side clocks**, and the distinction is the whole
 point:
 
-- **The settle window** (`WithSaltTimeout` + `WithGatherTimeout`) — how long
-  returns may stay quiet before we run a **liveness re-check** on the stragglers.
-  It is **not** a give-up timeout. Each new return extends the quiet period. When
-  it elapses, the gather sends **`saltutil.find_job <jid>`** to the still-pending
-  minions (bounded server-side so a dead minion can't stall it): those still
-  running the job keep being waited on; those that don't answer (or aren't running
-  it) are settled as `StatusNoResponse`. That's a **normal** completion
-  (`ReasonSettled`, exit per `--fail`), not a timeout — so a genuinely-down minion
-  is reported down while a *slow-but-alive* one is **not** mislabeled. We must
-  self-bound this way because salt-api emits **no "missing" signal** for async
-  gathers — a down-but-key-accepted minion simply never appears in `/jobs` and is
-  absent from `new.missing` (verified) — and it mirrors what salt's own CLI does
-  (`timeout + gather_job_timeout` + `find_job`).
-- **The hard deadline** (`context.Context` / `WithDeadline` / CLI `--timeout`) — the
-  authoritative wall-clock bound. Hitting it is a **timeout** (`ReasonDeadline` →
-  exit 124); cancel/SIGINT is `ReasonCanceled` (exit 130). Whichever timer fires
-  first wins, so a `--timeout` shorter than the settle window turns a slow run into
-  a timeout, while the common case (no `--timeout`) settles normally.
+- **The liveness timings** — salt's own `timeout` and `gather_job_timeout`,
+  used the way salt's CLI uses them. They are **not** give-up timeouts: they
+  pace the checks that tell a minion still running the job (wait, however long
+  the job takes) from one that is not (settle it).
+- **The hard deadline** (`context.Context` / `WithDeadline` / CLI `--timeout`) —
+  the authoritative wall-clock bound. Hitting it is a **timeout**
+  (`ReasonDeadline` → exit 124); cancel/SIGINT is `ReasonCanceled` (exit 130).
+  Minions still pending then stay **`Pending`** — the job may well still be
+  running on them, and `Result.Pending()` names them — never `NoResponse`.
+
+### Liveness checks
+
+We must self-bound because salt-api emits **no "missing" signal** for async
+gathers: a down-but-key-accepted minion simply never appears in `/jobs` and is
+absent from `new.missing` (verified). So, as salt's own CLI does, we ask.
+
+1. **Quiet.** When returns have been quiet for `timeout` (`WithSaltTimeout`;
+   every new return restarts it), poll `/jobs/<jid>` once, then send
+   **`saltutil.find_job <jid>`** to the minions still pending.
+2. **The check is async.** It goes out as `local_async` under a jid we mint
+   (like every submit, §C.1), and its answers are read off the shared event
+   stream (`salt/job/<check-jid>/ret/<id>`). It waits up to
+   `gather_job_timeout` (`WithGatherTimeout`) for them, ending early once
+   everyone asked has answered. Being async, it holds no cherrypy worker, and
+   the answer window is ours rather than a bound imposed on a sync call.
+3. **Three answers, plus one non-answer** (shapes captured live, 3008.3,
+   `research/salt-test-cherrypy/out/27*`):
+
+   | the minion… | means | verdict for this round |
+   |---|---|---|
+   | answers a non-empty job-info map | running the job | keep waiting; strikes reset |
+   | answers `{}` | up, **not** running it, and no return recorded | a strike, cause `lost` |
+   | does not answer, and we could have heard it | down, or too slow | a strike, cause `unreachable` |
+   | does not answer, and we could **not** have heard it | nothing | no strike; the round is inconclusive |
+
+   "Could have heard it" means the event stream was up for the whole window,
+   **or** `/jobs/<check-jid>` confirms the silence. The lookup is only a
+   backstop for a stream gap (or an ambiguous check submit): an eauth user
+   without `@jobs` gets **401** there, though salt whitelists `find_job` for
+   every user (verified), so making the lookup mandatory would break liveness
+   for exactly the restricted deploy users who most need it.
+4. **Two strikes.** A minion is settled as `StatusNoResponse` (with that
+   `Cause`) after **two consecutive** strikes (`livenessStrikes`). One more
+   than salt's CLI, on purpose: one missed check under a briefly overloaded
+   master is how working minions came to be reported dead in production
+   (2026-12-18). The cost is one more round before a dead minion is reported —
+   roughly 2 × (`timeout` + `gather_job_timeout`), 30s with salt's defaults.
+5. **A check that cannot be run is not evidence.** If a round is inconclusive
+   — the check could not be sent, or its silence could not be confirmed —
+   nobody gets a strike. Two such rounds in a row (`livenessFailures`), or one
+   whose submit was refused outright (auth, malformed: it will be refused
+   every time), end the gather with **`ReasonLivenessUnavailable`** and an
+   error wrapping the cause. Pending minions stay pending and the result names
+   the jid: papurika says "I cannot tell", rather than either settling working
+   minions as dead (what the old sync check did) or waiting forever.
+
+**Where the timings come from** (first that applies): the per-call
+`WithSaltTimeout` / `WithGatherTimeout` → the Client's `WithLivenessTimeouts`
+(the profile's `salt_timeout` / `gather_job_timeout`) → the master's own values
+when the Client opted in with `WithMasterLivenessTimeouts` (profile
+`master_timeouts = true`, `--master-timeouts`) → **salt's defaults, 5s and
+10s** (`DefaultSaltTimeout`, `DefaultGatherJobTimeout`).
+
+Reading the master's values is **opt-in and strict**, never automatic: it
+needs the wheel client (`config.values`, which returns the master's whole
+config, secrets included), which an endpoint may not enable and an eauth user
+may not be permitted. A silent fallback would make the same command behave
+differently depending on who runs it. So when the opt-in cannot read them,
+`Run` / `Watch` / client-batched `Submit` fail **before submitting anything**.
+`papurika server` shows the master's values and warns when the timings
+papurika would use are shorter.
+
+History: through v0.6.0 the check was a **sync** `local` call bounded server-side
+to `timeout=2, gather_job_timeout=2`, a single miss settled the minion, and a
+failed check request settled *every* pending minion. On a loaded production
+master (load 25 on 4 cores, `timeout: 60`) that reported minions as
+non-responders that later finished with retcode 0. Reproduced on the harness
+by freezing a minion's main process for 19s mid-job: old → `noresponse` at
+~20s, new → `responded` when the job finished.
 
 ```go
 func (c *Client) Run(ctx context.Context, spec JobSpec, opts ...RunOption) (*Result, error)
 
 type RunOption func(*runConfig)
 func WithDeadline(d time.Duration) RunOption       // hard wall-clock deadline (== a ctx deadline) -> exit 124
-func WithSaltTimeout(d time.Duration) RunOption    // settle window: initial quiet before the first find_job re-check
-func WithGatherTimeout(d time.Duration) RunOption  // settle window: quiet period (extended per return) between re-checks
+func WithSaltTimeout(d time.Duration) RunOption    // salt's `timeout`: quiet before a liveness check
+func WithGatherTimeout(d time.Duration) RunOption  // salt's `gather_job_timeout`: how long a check waits for answers
 func WithOnUpdate(fn func(Update)) RunOption        // streaming progress (alt to a channel)
 func WithServerBatch() RunOption                   // §F: JobSpec.Batch via salt's local_batch (no jid)
 func WithKillOnCancel(bool) RunOption              // §C; default false
+
+// Client options (library.md §A)
+func WithLivenessTimeouts(timeout, gatherJobTimeout time.Duration) Option
+func WithMasterLivenessTimeouts() Option           // strict opt-in; exclusive with the above
 ```
 
-These settle params are **client-side**; we do not currently inject
-`timeout`/`gather_job_timeout` into the async lowstate (an async submit gathers in
-the master's background regardless, so the client window is what governs when *we*
-stop waiting). A live long job keeps `/jobs` empty for as long as it runs, which is
-exactly why the client owns its own timing rather than trusting salt's.
+We do not inject `timeout`/`gather_job_timeout` into the job's own async
+lowstate (an async submit gathers in the master's background regardless, so the
+client's checks are what govern when *we* stop waiting). A live long job keeps
+`/jobs` empty for as long as it runs, which is exactly why the client owns its
+own timing rather than trusting salt's.
 
 **On ctx cancel/hard deadline:**
 1. Stop the poller, unsubscribe from the stream (release connections/worker).
 2. **Do not auto-kill the job** (cancel = "stop waiting", not "destroy work"). The
    master keeps running it; the jid stays resolvable for `keep_jobs_seconds` (24h).
-   Killing is the opt-in `WithKillOnCancel(true)` → `saltutil.kill_job <jid>`.
+   Killing is the opt-in `WithKillOnCancel(true)` → `saltutil.kill_job <jid>`,
+   sent **fire-and-forget as `local_async` to exactly the minions still
+   pending** (list target), under its own short timeout (the caller's context
+   is already done). Never to `*`: that would make a Ctrl-C on a one-host job
+   a fleet-wide publish, and — sent sync, as it once was — hold the interrupted
+   CLI for the master's full fleet-gather cost. `Client.Kill(jid)` likewise
+   looks the job up and targets its targeted-but-not-returned minions; if the
+   lookup fails it returns that error rather than guess a target.
 3. Return the **partial `Result`** (§C) wrapped with `ctx.Err()`. `Reason` =
    `Canceled` or `Deadline`.
 
@@ -193,11 +266,20 @@ lossy, so events alone would hang on a dropped `/ret`:
 Both decode the envelope `{fun, jid, user, return, success}` and surface
 `return` as the command's value.
 
+It also takes what `Runner("…")` / `Wheel("…")` build: each sync master client
+has exactly one async counterpart, so `ExecAsync` switches `runner` →
+`runner_async` and `wheel` → `wheel_async` itself rather than make every
+caller re-type the client. A minion-targeting client is refused with
+`ErrUnsupported` pointing at `Run`.
+
 **`success` is not a success signal.** A runner called with missing arguments
 returns `success: true` with salt's usage text as its return *value* (verified
-— `cherrypy_learnings.md`). The flag means "the runner executed". `RunnerFailed`
-exposes the one case a client can act on; everything else has to be judged from
-the value.
+— `cherrypy_learnings.md`). The flag means "the runner executed".
+`CommandResult.OK()` folds in the one case a client can act on — `RunnerFailed`
+— alongside `success: false`, and the v1 outcome and CLI exit code use it, so a
+bad runner call is a failed command, not a successful one. It stays a property
+of the result, not a Go error (core invariant), and `Success` still says
+exactly what salt said.
 
 A deadline bounds **our waiting, not the runner** — it keeps running on the
 master, and the partial `Result` carries the jid so it stays reachable.
@@ -369,7 +451,19 @@ snapshot**, and let the idempotent merge absorb any overlap. Per jid:
    - `Result` non-empty but `< Minions` → in progress (satisfies `WatchJobDone`; keep watching for `WatchAllReturned`).
 4. If not yet satisfied, fall into the same event+poll reduce loop until satisfied
    or ctx deadline; return the current `*Result` per jid regardless (so a deadline
-   still yields a snapshot).
+   still yields a snapshot). The reduce loop knows `want`: for `WatchJobDone` it
+   stops at the first return that arrives *while watching*, not only one already
+   in the snapshot.
+
+**All jids at once, an entry for every one.** The jids are watched
+**concurrently**, and the deadline bounds the whole call ("wait at most this
+long for all of these") — so one slow jid cannot use up the others' time.
+The returned map has an entry for **every** jid however the call ends, each
+with its own `Reason` (satisfied, `deadline`/`canceled` with its snapshot,
+`stream_fatal` if missing), so "not checked" and "absent" can never be
+confused. The error is ctx's on a deadline/cancel, otherwise the per-jid
+failures joined. An empty jid is refused (`ErrMalformed`) rather than turned
+into a `GET /jobs/` listing.
 
 Because step 2 runs before any blocking, an already-satisfied jid returns
 essentially instantly — no deadlock. CLI: `papurika watch [--for all-returned|job-done] <jid>…`.
@@ -435,6 +529,16 @@ pauses — at the cost of target staleness, jid fan-out, client-as-orchestrator
 fragility (dies with the process), and N× API load (`pepper_design_analysis.md`
 §2.12 / §3.1). It's also the only batch option if we ever support tornado.
 
+**Every targeted minion is accounted for.** Discovery decides who gets the
+job, but it must not decide who appears in the result: a minion that does not
+answer the discovery `test.ping` (which runs the same liveness checks as any
+job) is in the merged result as `StatusNoResponse` with **`CauseNotSent`**, and
+in `Targeted`, rather than silently shrinking the fleet the caller asked
+about. A chunk whose submit is **rejected** keeps its minions too (`not_sent`),
+and the error is returned (joined across chunks), never swallowed; a chunk
+whose submit **may have landed** keeps them `Pending` under that chunk's jid,
+which joins `ExtraJIDs` — never lose a jid.
+
 ```go
 spec.Batch = "10"                                 // or "25%" — the size, in either mode
 func WithServerBatch() RunOption                  // use salt's local_batch instead (no jid, no progress)
@@ -481,26 +585,31 @@ Computed structurally — never via `manage.status` (broken in 3008) and never b
 scraping `"Minion did not return…"`:
 
 ```go
-func (r *Result) NonResponders() []string {
-    var out []string
-    for _, cmd := range r.Commands {
-        for _, id := range cmd.Targeted {
-            if m, ok := cmd.Minions[id]; !ok || m.Status == StatusNoResponse || m.Status == StatusPending {
-                out = append(out, id)
-            }
-        }
-    }
-    return out
-}
+func (r *Result) NonResponders() []string // Status == NoResponse; each carries a Cause
+func (r *Result) Pending() []string       // no outcome yet: possibly still running
+func (r *Result) Minion(id string) (MinionResult, bool)
 ```
+
+`NonResponders` is the minions papurika **concluded** will not return;
+`Pending` is the ones it has no outcome for. They used to be lumped together,
+which is exactly how a caller hitting its own deadline came to treat
+still-running minions as failed. `MinionResult.Cause` says on what evidence a
+minion is `NoResponse`: `missing` (master flagged it at publish), `unreachable`
+(two unanswered checks), `lost` (up, not running the job, no return — it never
+got the publish, or its return was dropped; salt cannot say which), or
+`not_sent` (client-side batching never sent it the job). With `unreachable` and
+`lost` it is **unknown whether the job ran**: that is the caller's call to
+make, and the cause is there so it can. `NoResponse` is a judgement made when
+the gather ends; `/jobs/<jid>` stays authoritative afterwards.
 
 Targeted = `Job.Targeted` (the async submit's `minions` list — authoritative).
 Returned = minions we got a terminal `Responded` for (from `ret` events or `/jobs`
 `Result` keys). **Non-responders = targeted − returned.** The `/new.missing` list
-pre-seeds `StatusNoResponse` *when populated*, but salt-api frequently leaves it
-empty even for a down-but-key-accepted minion (verified — such a minion never
-surfaces in `/jobs` either), so the **`saltutil.find_job` re-check (§B)** is what
-actually separates down from slow before a straggler is settled as a non-responder.
+pre-seeds `StatusNoResponse` (`CauseMissing`) *when populated*, but salt-api
+frequently leaves it empty even for a down-but-key-accepted minion (verified —
+such a minion never surfaces in `/jobs` either), so the **liveness check (§B)**
+is what actually separates down from slow before a straggler is settled as a
+non-responder.
 Salt's three "no response" surfacings (sync string / async omission / missing `ret`
 event) all collapse into the one `Status` field.
 

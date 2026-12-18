@@ -68,14 +68,25 @@ type runConfig struct {
 	killOnCancel     bool
 	serverBatch      bool // true => JobSpec.Batch goes through salt's local_batch
 	batchConcurrency int  // max client-batch chunks gathered concurrently
+	untilAnyReturn   bool // Watch(WatchJobDone): stop at the first return
 }
 
-// defaultRunConfig imposes no timeouts. There is no default hard deadline
-// (WithDeadline) and no default settle window (WithSaltTimeout/WithGatherTimeout)
-// — a caller opts into any wall-clock bound explicitly. When the settle knobs are
-// unset, gather() uses an internal liveness-check cadence (see the settleTimer
-// case): it re-probes stragglers with saltutil.find_job rather than giving up, so
-// nothing here silently bounds a healthy run.
+// Salt's own defaults for the master settings `timeout` and
+// `gather_job_timeout`, which are what the liveness timings default to.
+// papurika does not read the master's values unless asked to
+// (WithMasterLivenessTimeouts): see WithLivenessTimeouts.
+const (
+	DefaultSaltTimeout      = 5 * time.Second
+	DefaultGatherJobTimeout = 10 * time.Second
+)
+
+// defaultRunConfig imposes no wall-clock bound: there is no default hard
+// deadline (WithDeadline), so a caller opts into one explicitly. The liveness
+// timings (WithSaltTimeout / WithGatherTimeout) are not bounds either: they
+// pace the saltutil.find_job checks that tell a minion still running the job
+// (keep waiting, however long) from one that is not (settle it). Left unset,
+// they come from the Client (WithLivenessTimeouts / WithMasterLivenessTimeouts),
+// else salt's defaults.
 func defaultRunConfig() runConfig {
 	return runConfig{batchConcurrency: 8}
 }
@@ -87,10 +98,22 @@ type RunOption func(*runConfig)
 // setting a deadline on ctx). The job keeps running on the master past it.
 func WithDeadline(d time.Duration) RunOption { return func(c *runConfig) { c.deadline = d } }
 
-// WithSaltTimeout / WithGatherTimeout size the client-side settle window — the
-// quiet period after which gather runs its saltutil.find_job liveness re-check
-// (not a give-up timeout; see gather). Neither is the authoritative bound — that
-// is the context / WithDeadline.
+// WithSaltTimeout and WithGatherTimeout set the liveness timings for one call,
+// with the meanings salt gives its own `timeout` and `gather_job_timeout`:
+//
+//   - WithSaltTimeout: how long returns may stay quiet before papurika asks
+//     the minions still pending, with saltutil.find_job, whether they are
+//     running the job. Each new return restarts it.
+//   - WithGatherTimeout: how long that check waits for their answers.
+//
+// A minion is settled as StatusNoResponse only after it fails two checks in a
+// row -- it does not answer, or answers that it is not running the job -- so a
+// dead minion is reported after roughly 2 × (salt + gather) timeout. A minion
+// that says it is still running is waited for, however long the job takes.
+// Neither is a bound on the call: that is the context, or WithDeadline.
+//
+// Unset, each comes from the Client (WithLivenessTimeouts,
+// WithMasterLivenessTimeouts), else DefaultSaltTimeout / DefaultGatherJobTimeout.
 func WithSaltTimeout(d time.Duration) RunOption   { return func(c *runConfig) { c.saltTimeout = d } }
 func WithGatherTimeout(d time.Duration) RunOption { return func(c *runConfig) { c.gatherTimeout = d } }
 
@@ -179,9 +202,32 @@ func (c *Client) submitOne(ctx context.Context, spec JobSpec) (Job, error) {
 	}
 	job, err := c.sendJob(ctx, spec, cmd)
 	if err != nil && !errors.Is(err, errNoMatch) {
-		return c.reconcileSubmit(ctx, spec, cmd, err)
+		job, err = c.reconcileSubmit(ctx, spec, cmd, err)
+		if err != nil && submitMayHaveLanded(err) {
+			// The error already says so in words; this makes the jid
+			// available to code too, so the result can carry it.
+			job = Job{JID: cmd.JID, Fun: spec.Fun, Client: ClientLocalAsync}
+		}
 	}
 	return job, err
+}
+
+// submitMayHaveLanded reports whether a failed submit leaves it possible that
+// the job exists. Only a request salt understood and rejected rules it out.
+func submitMayHaveLanded(err error) bool {
+	return !errors.Is(err, ErrAuthDenied) && !errors.Is(err, ErrAuthFailure) &&
+		!errors.Is(err, ErrMalformed) && !errors.Is(err, ErrUnsupported)
+}
+
+// unknownSubmitResult is what Run returns when the submit failed: empty, or
+// -- when the job may exist -- naming its jid, so the caller can look.
+func unknownSubmitResult(spec JobSpec, job Job) *Result {
+	if job.JID == "" {
+		return &Result{}
+	}
+	return &Result{Commands: []CommandResult{{
+		Client: ClientLocal, Fun: spec.Fun, JID: job.JID, Minions: map[string]MinionResult{},
+	}}}
 }
 
 // sendJob POSTs the job and reads its identity out of the response.
@@ -282,12 +328,33 @@ func noMatchResult(spec JobSpec) *Result {
 // Run submits and gathers to completion or deadline, returning the normalized
 // Result. On ctx cancellation/deadline it returns the PARTIAL result (non-nil)
 // alongside ctx.Err(), so the jid(s) and gathered returns are never lost.
+//
+// A deadline is the caller's bound, not the job's: the master keeps running
+// it. res.Pending() lists the minions that may still be running it, and
+// Watch on res.JIDs() picks the wait back up:
+//
+//	res, err := c.Run(ctx, spec, papurika.WithDeadline(time.Minute))
+//	if errors.Is(err, context.DeadlineExceeded) && len(res.Pending()) > 0 {
+//		// Not a failure of those minions -- they have not finished yet.
+//		more, err := c.Watch(context.Background(), res.JIDs(), papurika.WatchAllReturned)
+//		...
+//	}
+//
+// The only other error after a successful submit is one wrapping the reason
+// papurika could not run its liveness checks (Reason ReasonLivenessUnavailable).
+// The result then still names the jid, and its pending minions are unknown,
+// not failed.
 func (c *Client) Run(ctx context.Context, spec JobSpec, opts ...RunOption) (res *Result, err error) {
 	cfg := buildRunConfig(opts)
 	if cfg.deadline > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, cfg.deadline)
 		defer cancel()
+	}
+	if !(spec.Batch != "" && cfg.serverBatch) {
+		if cfg, err = c.resolveLiveness(ctx, cfg); err != nil {
+			return &Result{}, err
+		}
 	}
 
 	// Server-side batch (opt-in): a synchronous POST, master-orchestrated. It
@@ -313,13 +380,17 @@ func (c *Client) Run(ctx context.Context, spec JobSpec, opts ...RunOption) (res 
 		return noMatchResult(spec), nil
 	}
 	if err != nil {
-		return &Result{}, err
+		// If the job may exist, the result names its jid: never lose one.
+		return unknownSubmitResult(spec, job), err
 	}
 	if cfg.onSubmit != nil {
 		cfg.onSubmit(job)
 	}
-	cr := c.gather(ctx, job, cfg)
+	cr, gerr := c.gather(ctx, job, cfg)
 	res = &Result{Commands: []CommandResult{cr}}
+	if gerr != nil {
+		return res, gerr
+	}
 	if cr.Reason == ReasonCanceled {
 		return res, context.Canceled
 	}
@@ -329,10 +400,48 @@ func (c *Client) Run(ctx context.Context, spec JobSpec, opts ...RunOption) (res 
 	return res, nil
 }
 
+// livenessStrikes is how many consecutive liveness checks a minion must fail
+// -- not answer, or answer that it is not running the job -- before it is
+// settled as StatusNoResponse. One more than salt's own CLI uses: a single
+// missed check under a briefly overloaded master is how working minions came
+// to be reported dead in production (async.md §B). The cost is one more
+// check round before a genuinely dead minion is reported.
+const livenessStrikes = 2
+
+// livenessFailures is how many consecutive check rounds may fail to produce
+// an answer -- the check could not be sent, or its silence could not be
+// confirmed -- before the gather stops and says so. Terminal failures (auth,
+// malformed) stop it at once: they will not fix themselves.
+const livenessFailures = 2
+
+// probeRound is one saltutil.find_job liveness check in flight.
+type probeRound struct {
+	jid     string
+	ids     []string
+	sent    bool            // the check was submitted (it may still have failed to land)
+	sendErr error           // why the submit failed, if it did
+	answers map[string]bool // id -> running? (present = answered)
+	events  <-chan Event
+	unsub   func()
+	gap     bool // the event stream reconnected (or was absent) during the window
+	timer   *time.Timer
+}
+
+func (p *probeRound) close() {
+	if p.unsub != nil {
+		p.unsub()
+	}
+	if p.timer != nil {
+		p.timer.Stop()
+	}
+}
+
 // gather collects returns for one job from the event bus and /jobs polling until
-// every targeted minion has returned or ctx fires. It always returns a populated
-// CommandResult (never loses the jid).
-func (c *Client) gather(ctx context.Context, job Job, cfg runConfig) CommandResult {
+// every targeted minion has returned or been settled, or ctx fires. It always
+// returns a populated CommandResult (never loses the jid). The error is non-nil
+// only when the liveness checks themselves could not be run
+// (ReasonLivenessUnavailable); a deadline or cancel is reported in Reason.
+func (c *Client) gather(ctx context.Context, job Job, cfg runConfig) (CommandResult, error) {
 	cr := CommandResult{
 		Client:   ClientLocal,
 		Fun:      job.Fun,
@@ -352,9 +461,11 @@ func (c *Client) gather(ctx context.Context, job Job, cfg runConfig) CommandResu
 	// Both the subscription and the reconnect listener MUST be released — the
 	// shared stream outlives this gather, so anything left registered is a leak
 	// for the life of the Client.
+	var stream *EventStream
 	var events <-chan Event
 	var reconnects <-chan struct{}
-	if stream, release := c.acquireEvents(ctx); stream != nil {
+	if s, release := c.acquireEvents(ctx); s != nil {
+		stream = s
 		defer release()
 		var unsub, unrec func()
 		events, unsub = stream.Subscribe("salt/job/" + job.JID + "/")
@@ -363,17 +474,17 @@ func (c *Client) gather(ctx context.Context, job Job, cfg runConfig) CommandResu
 		defer unrec()
 	}
 
-	// The gather window: how long returns stay quiet before we run a liveness
-	// check on the stragglers (a saltutil.find_job re-probe — see the settleTimer
-	// case). It is NOT a give-up timeout: a minion still running the job keeps
-	// being waited on. Settling a minion as a non-responder is a NORMAL completion
-	// (exit per policy), distinct from the hard ctx deadline / --timeout (exit
-	// 124). Each new return extends the quiet period by gatherTimeout.
-	settleWindow := cfg.saltTimeout + cfg.gatherTimeout
-	if settleWindow <= 0 {
-		settleWindow = 15 * time.Second
+	// The quiet period: how long returns may stay quiet before we ask the
+	// stragglers whether they are still running the job (salt's `timeout`).
+	// Each new return restarts it. It is NOT a give-up timeout.
+	quiet, window := cfg.saltTimeout, cfg.gatherTimeout
+	if quiet <= 0 {
+		quiet = DefaultSaltTimeout
 	}
-	settleTimer := time.NewTimer(settleWindow)
+	if window <= 0 {
+		window = DefaultGatherJobTimeout
+	}
+	settleTimer := time.NewTimer(quiet)
 	defer settleTimer.Stop()
 	resetSettle := func() {
 		if !settleTimer.Stop() {
@@ -382,11 +493,7 @@ func (c *Client) gather(ctx context.Context, job Job, cfg runConfig) CommandResu
 			default:
 			}
 		}
-		q := cfg.gatherTimeout
-		if q <= 0 {
-			q = 10 * time.Second
-		}
-		settleTimer.Reset(q)
+		settleTimer.Reset(quiet)
 	}
 
 	terminal := func() int {
@@ -397,6 +504,15 @@ func (c *Client) gather(ctx context.Context, job Job, cfg runConfig) CommandResu
 			}
 		}
 		return n
+	}
+	allTerminal := func() bool { return terminal() == len(cr.Targeted) && len(cr.Targeted) > 0 }
+	anyResponded := func() bool {
+		for _, m := range cr.Minions {
+			if m.Status == StatusResponded {
+				return true
+			}
+		}
+		return false
 	}
 	setMinion := func(m MinionResult, src Source) {
 		cur, ok := cr.Minions[m.ID]
@@ -414,23 +530,29 @@ func (c *Client) gather(ctx context.Context, job Job, cfg runConfig) CommandResu
 			cfg.onUpdate(Update{JID: job.JID, Minion: m, Source: src})
 		}
 	}
-	settle := func() CommandResult {
-		for id, m := range cr.Minions {
-			if m.Status == StatusPending {
-				m.Status = StatusNoResponse
-				cr.Minions[id] = m
-				if cfg.onUpdate != nil {
-					cfg.onUpdate(Update{JID: job.JID, Minion: m, Source: SourcePoll})
-				}
+	// done finishes a gather in which every minion reached a terminal status.
+	done := func() CommandResult {
+		cr.Complete, cr.Reason = true, ReasonAllReturned
+		for _, m := range cr.Minions {
+			if m.Status == StatusNoResponse {
+				cr.Reason = ReasonSettled
+				break
 			}
 		}
-		cr.Complete, cr.Reason = true, ReasonSettled
 		return cr
 	}
+	// satisfied reports whether the caller's condition is met: every minion
+	// terminal, or -- for Watch(WatchJobDone) -- any minion returned.
+	satisfied := func() bool { return allTerminal() || (cfg.untilAnyReturn && anyResponded()) }
+	finishSatisfied := func() CommandResult {
+		if allTerminal() {
+			return done()
+		}
+		return cr // WatchJobDone: a snapshot of a job still in progress
+	}
 
-	if terminal() == len(cr.Targeted) && len(cr.Targeted) > 0 {
-		cr.Complete, cr.Reason = true, ReasonAllReturned
-		return cr
+	if satisfied() {
+		return finishSatisfied(), nil
 	}
 
 	pollTimer := time.NewTimer(initialPollDelay) // lazy first poll
@@ -462,11 +584,18 @@ func (c *Client) gather(ctx context.Context, job Job, cfg runConfig) CommandResu
 				setMinion(m, SourcePoll)
 			}
 		}
-		return terminal() == len(cr.Targeted) && len(cr.Targeted) > 0
+		return satisfied()
+	}
+	finishPoll := func() CommandResult {
+		if cr.Reason == ReasonStreamFatal {
+			return cr
+		}
+		return finishSatisfied()
 	}
 
 	// stopped ends the gather because ctx died — a hard deadline (exit 124) or a
-	// cancel, never the "settled as non-responder" normal completion.
+	// cancel, never the "settled as non-responder" normal completion. Pending
+	// minions stay pending: nothing has shown they are not running the job.
 	stopped := func() CommandResult {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			cr.Reason = ReasonDeadline
@@ -474,67 +603,233 @@ func (c *Client) gather(ctx context.Context, job Job, cfg runConfig) CommandResu
 			cr.Reason = ReasonCanceled
 		}
 		if cfg.killOnCancel {
-			_, _ = c.Kill(context.WithoutCancel(ctx), job.JID)
+			c.killPending(ctx, job.JID, cr)
 		}
 		return cr
+	}
+
+	// --- liveness checks (async.md §B) ---
+	strikes := map[string]int{}
+	lastCause := map[string]Cause{}
+	failures := 0
+	var lastErr error
+	var probe *probeRound
+	defer func() {
+		if probe != nil {
+			probe.close()
+		}
+	}()
+
+	// unavailable ends the gather because the liveness checks cannot be run.
+	// Guessing would mean either settling working minions as dead or waiting
+	// forever, so the caller gets the jid, the pending minions, and the error.
+	unavailable := func() (CommandResult, error) {
+		cr.Reason = ReasonLivenessUnavailable
+		return cr, fmt.Errorf("cannot check whether jid %s is still running on %d minion(s); "+
+			"the job may still be running (see `papurika job %s`): %w",
+			job.JID, len(cr.Targeted)-terminal(), job.JID, lastErr)
+	}
+
+	startProbe := func() {
+		var ids []string
+		for id, m := range cr.Minions {
+			if m.Status == StatusPending {
+				ids = append(ids, id)
+			}
+		}
+		sort.Strings(ids)
+		p := &probeRound{jid: newJID(), ids: ids, answers: map[string]bool{}, gap: stream == nil}
+		if stream != nil {
+			p.events, p.unsub = stream.Subscribe("salt/job/" + p.jid + "/")
+		}
+		cmd := Local(strings.Join(ids, ","), "saltutil.find_job", job.JID).WithTgtType(TgtList)
+		cmd.Client = ClientLocalAsync
+		cmd.JID = p.jid
+		_, err := c.Exec(ctx, cmd)
+		p.sent = err == nil || isAmbiguousSubmit(err)
+		if err != nil {
+			p.sendErr = err
+			// An ambiguous submit may not have landed, so silence proves
+			// nothing until the job cache confirms the check exists.
+			p.gap = true
+			c.log.Debug("liveness check submit failed", "jid", job.JID, "check_jid", p.jid, "err", err)
+		}
+		if !p.sent {
+			p.timer = time.NewTimer(0) // judge at once: nothing to wait for
+		} else {
+			p.timer = time.NewTimer(window)
+		}
+		probe = p
+	}
+
+	// judge closes the check round and applies its verdicts. ok=false means
+	// the gather must end (the returned values say how).
+	judge := func() (CommandResult, error, bool) {
+		p := probe
+		probe = nil
+		p.close()
+		if poll() {
+			return finishPoll(), nil, false
+		}
+		if ctx.Err() != nil {
+			return stopped(), nil, false
+		}
+		var silent []string
+		for _, id := range p.ids {
+			if _, answered := p.answers[id]; !answered && cr.Minions[id].Status == StatusPending {
+				silent = append(silent, id)
+			}
+		}
+		// Silence counts only if we could have heard an answer: the event
+		// stream was up for the whole window, or the job cache confirms it.
+		// The cache lookup needs @jobs; an eauth user without it can still
+		// send the check (salt whitelists find_job), so it is only a backstop
+		// for a stream gap, not a requirement.
+		confirmed := p.sent && !p.gap
+		var lookupErr error
+		if len(silent) > 0 && p.sent && p.gap {
+			jr, err := c.Job(ctx, p.jid)
+			if ctx.Err() != nil {
+				return stopped(), nil, false
+			}
+			lookupErr = err
+			if err == nil {
+				confirmed = true
+				for id, m := range jr.Result.Minions {
+					if m.Status == StatusResponded {
+						mp, isMap := m.Value.Map()
+						p.answers[id] = isMap && len(mp) > 0
+					}
+				}
+			}
+		}
+		for _, id := range p.ids {
+			if cr.Minions[id].Status != StatusPending {
+				continue // it returned meanwhile
+			}
+			running, answered := p.answers[id]
+			switch {
+			case running:
+				strikes[id] = 0
+			case answered:
+				strikes[id]++
+				lastCause[id] = CauseLost
+			case confirmed:
+				strikes[id]++
+				lastCause[id] = CauseUnreachable
+			}
+		}
+		// Did this round produce an answer for everyone it asked? Only a
+		// refused SUBMIT is terminal: a failed cache lookup (an eauth user
+		// without @jobs gets 401 there) just leaves this round inconclusive.
+		var roundErr error
+		terminalErr := false
+		switch {
+		case !p.sent:
+			roundErr, terminalErr = p.sendErr, isTerminalLivenessErr(p.sendErr)
+		case len(silent) > 0 && !confirmed:
+			// Report the root cause: a failed submit, else the failed lookup.
+			roundErr = p.sendErr
+			if roundErr == nil {
+				roundErr = lookupErr
+			}
+		}
+		if roundErr != nil {
+			failures++
+			lastErr = roundErr
+			if terminalErr || failures >= livenessFailures {
+				res, err := unavailable()
+				return res, err, false
+			}
+		} else {
+			failures = 0
+		}
+		for _, id := range p.ids {
+			if cr.Minions[id].Status == StatusPending && strikes[id] >= livenessStrikes {
+				setMinion(MinionResult{ID: id, Status: StatusNoResponse, Cause: lastCause[id]}, SourceFindJob)
+			}
+		}
+		if allTerminal() {
+			return done(), nil, false
+		}
+		resetSettle()
+		return CommandResult{}, nil, true
+	}
+
+	// probeEvents is the in-flight check's event channel, or nil.
+	probeEvents := func() <-chan Event {
+		if probe == nil {
+			return nil
+		}
+		return probe.events
+	}
+	probeTimer := func() <-chan time.Time {
+		if probe == nil {
+			return nil
+		}
+		return probe.timer.C
 	}
 
 	for {
 		select {
 		case <-ctx.Done():
-			return stopped()
+			return stopped(), nil
 
 		case ev, ok := <-events:
 			if !ok {
 				events = nil
 				continue
 			}
-			if done := c.applyEvent(&cr, ev, setMinion); done {
-				cr.Complete, cr.Reason = true, ReasonAllReturned
-				return cr
+			if c.applyEvent(&cr, ev, setMinion) || satisfied() {
+				return finishSatisfied(), nil
+			}
+
+		case ev, ok := <-probeEvents():
+			if !ok {
+				probe.events = nil
+				probe.gap = true
+				continue
+			}
+			if id, running, isRet := findJobAnswer(ev); isRet {
+				probe.answers[id] = running
+				if len(probe.answers) >= len(probe.ids) {
+					// Everyone answered: no need to wait out the window.
+					probe.timer.Reset(0)
+				}
+			}
+
+		case <-probeTimer():
+			if res, err, cont := judge(); !cont {
+				return res, err
 			}
 
 		case <-settleTimer.C:
-			// Gather window quiescent. Poll once for stragglers, then run a
-			// saltutil.find_job liveness check on whoever is still pending — salt-api
-			// gives no "missing" signal for async gathers (verified), so this is how
-			// we tell a slow-but-alive minion (keep waiting) from a down one (settle
-			// as no-response) instead of blindly giving up on both.
+			if probe != nil {
+				continue // a check is already in flight
+			}
+			// Returns have been quiet. Poll once for stragglers first, then ask
+			// whoever is still pending whether they are running the job —
+			// salt-api gives no "missing" signal for async gathers (verified).
 			if poll() {
-				return c.finish(&cr)
+				return finishPoll(), nil
 			}
-			var pending []string
-			for id, m := range cr.Minions {
-				if m.Status == StatusPending {
-					pending = append(pending, id)
-				}
-			}
-			running := c.findRunning(ctx, job.JID, pending)
 			if ctx.Err() != nil {
-				// The probe was cut short by the deadline/cancel, not answered. An
-				// unanswered probe is not evidence that these minions are down —
-				// report the deadline rather than settling them as non-responders.
-				return stopped()
+				return stopped(), nil
 			}
-			poll() // a minion may have finished DURING the probe; record it before judging
-			stillAlive := false
-			for _, id := range pending {
-				if cr.Minions[id].Status != StatusPending {
-					continue // it returned during the probe (poll picked it up)
-				}
-				if running[id] {
-					stillAlive = true // still running the job — keep waiting for its return
-					continue
-				}
-				setMinion(MinionResult{ID: id, Status: StatusNoResponse}, SourceFindJob)
+			if terminal() == len(cr.Minions) {
+				// Nobody is pending -- e.g. a job that targeted no one -- so
+				// there is nobody to ask. Never send a check with no target.
+				return done(), nil
 			}
-			if stillAlive {
-				resetSettle()
-				continue
+			startProbe()
+			if ctx.Err() != nil {
+				return stopped(), nil
 			}
-			return settle()
 
 		case <-reconnects:
+			if probe != nil {
+				probe.gap = true // an answer may have been lost in the gap
+			}
 			// The stream is shared, so one blip pulses EVERY in-flight job at
 			// once and each wants a /jobs backfill. Polling inline would land
 			// all of them on the master together — exactly when it is least
@@ -543,7 +838,7 @@ func (c *Client) gather(ctx context.Context, job Job, cfg runConfig) CommandResu
 
 		case <-pollTimer.C:
 			if poll() {
-				return c.finish(&cr)
+				return finishPoll(), nil
 			}
 			if pollInterval < maxPoll {
 				pollInterval *= 2
@@ -556,39 +851,33 @@ func (c *Client) gather(ctx context.Context, job Job, cfg runConfig) CommandResu
 	}
 }
 
-// finish marks a gather complete (used when polling reaches terminality).
-func (c *Client) finish(cr *CommandResult) CommandResult {
-	if cr.Reason == ReasonNone {
-		cr.Complete, cr.Reason = true, ReasonAllReturned
-	}
-	return *cr
+// isTerminalLivenessErr reports whether a failed liveness check will fail the
+// same way every time, so retrying only delays telling the caller.
+func isTerminalLivenessErr(err error) bool {
+	return errors.Is(err, ErrAuthFailure) || errors.Is(err, ErrAuthDenied) ||
+		errors.Is(err, ErrMalformed) || errors.Is(err, ErrUnsupported)
 }
 
-// findRunning asks the given minions, via saltutil.find_job <jid>, which are
-// still executing the job. A minion running it returns a non-empty job-info map;
-// one that isn't returns {}; an unreachable one doesn't answer (surfaces as a
-// no-response string, i.e. a non-map value). So "still running" == a non-empty
-// map. The probe is bounded server-side (short timeout/gather_job_timeout) so a
-// dead minion in the set can't stall it for the master's full
-// timeout + gather_job_timeout (15s by default, often far more). A failed probe
-// returns the empty set (treat as none-running → settle).
-func (c *Client) findRunning(ctx context.Context, jid string, ids []string) map[string]bool {
-	out := map[string]bool{}
-	if len(ids) == 0 {
-		return out
+// findJobAnswer reads one minion's answer to a saltutil.find_job check off a
+// salt/job/<check-jid>/ret/<id> event. A minion running the job answers with
+// its non-empty job-info map; one that is up but not running it answers {}
+// (verified, research/salt-test-cherrypy/out/27c, 27d). Any other value is an
+// answer that does not show the job running.
+func findJobAnswer(ev Event) (id string, running, ok bool) {
+	i := strings.Index(ev.Tag, "/ret/")
+	if i < 0 {
+		return "", false, false
 	}
-	cmd := Local(strings.Join(ids, ","), "saltutil.find_job", jid).WithTgtType(TgtList)
-	cmd.Extra = map[string]any{"timeout": 2, "gather_job_timeout": 2}
-	res, err := c.Exec(ctx, cmd)
-	if err != nil || res == nil || len(res.Commands) == 0 {
-		return out
+	id = ev.Tag[i+len("/ret/"):]
+	var d struct {
+		Return json.RawMessage `json:"return"`
 	}
-	for id, m := range res.Commands[0].Minions {
-		if mp, ok := m.Value.Map(); ok && len(mp) > 0 {
-			out[id] = true
-		}
+	_ = json.Unmarshal(ev.Data, &d)
+	var m map[string]any
+	if json.Unmarshal(d.Return, &m) == nil && len(m) > 0 {
+		return id, true, true
 	}
-	return out
+	return id, false, true
 }
 
 // applyEvent folds a salt event into the gather state. Returns true when the job
@@ -613,7 +902,7 @@ func (c *Client) applyEvent(cr *CommandResult, ev Event, set func(MinionResult, 
 		}
 		if json.Unmarshal(ev.Data, &d) == nil {
 			for _, id := range d.Missing {
-				set(MinionResult{ID: id, Status: StatusNoResponse}, SourceMissing)
+				set(MinionResult{ID: id, Status: StatusNoResponse, Cause: CauseMissing}, SourceMissing)
 			}
 		}
 	}
@@ -631,24 +920,103 @@ func (c *Client) Ping(ctx context.Context, target string, tgtType TgtType, opts 
 	return c.Run(ctx, JobSpec{Target: target, TgtType: tgtType, Fun: "test.ping"}, opts...)
 }
 
-// Kill sends saltutil.kill_job for jid (SIGKILL on the minions; idempotent).
-func (c *Client) Kill(ctx context.Context, jid string) (*Result, error) {
-	return c.Exec(ctx, Local("*", "saltutil.kill_job", jid))
+// Kill sends saltutil.kill_job for jid (SIGKILL on the minions; idempotent) to
+// exactly the minions the job targeted that have not returned, and gathers
+// their answers like any other job.
+//
+// It looks the job up first, so the kill goes nowhere else: publishing it to
+// "*" would make a one-host job's kill a fleet-wide publish. If the job
+// cannot be looked up, Kill returns that error rather than guessing a target.
+// A job with nothing left running returns an empty result and no error.
+func (c *Client) Kill(ctx context.Context, jid string, opts ...RunOption) (*Result, error) {
+	jr, err := c.Job(ctx, jid)
+	if err != nil {
+		return nil, fmt.Errorf("looking up jid %s to find whom to send kill_job: %w", jid, err)
+	}
+	var ids []string
+	for _, id := range jr.Result.Targeted {
+		if m, ok := jr.Result.Minions[id]; !ok || m.Status != StatusResponded {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return &Result{Commands: []CommandResult{{
+			Client: ClientLocal, Fun: "saltutil.kill_job", Minions: map[string]MinionResult{}, Complete: true,
+		}}}, nil
+	}
+	sort.Strings(ids)
+	return c.Run(ctx, JobSpec{
+		Target: strings.Join(ids, ","), TgtType: TgtList,
+		Fun: "saltutil.kill_job", Arg: []any{jid},
+	}, opts...)
+}
+
+// killTimeout bounds the kill that WithKillOnCancel sends. The caller has
+// already given up, so the kill runs under a context of its own -- which
+// must still end.
+var killTimeout = 10 * time.Second
+
+// killPending is WithKillOnCancel: fire saltutil.kill_job at the minions of
+// cr still pending, without waiting for their answers. It never targets "*".
+func (c *Client) killPending(ctx context.Context, jid string, cr CommandResult) {
+	var ids []string
+	for id, m := range cr.Minions {
+		if m.Status == StatusPending {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	sort.Strings(ids)
+	kctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killTimeout)
+	defer cancel()
+	sub, err := c.Submit(kctx, JobSpec{
+		Target: strings.Join(ids, ","), TgtType: TgtList,
+		Fun: "saltutil.kill_job", Arg: []any{jid},
+	})
+	if err != nil {
+		c.log.Warn("kill on cancel failed; the job may still be running", "jid", jid, "err", err)
+		return
+	}
+	c.log.Info("sent kill_job on cancel", "jid", jid, "minions", len(ids), "kill_jid", sub.JIDs())
 }
 
 // --- client-side batching ---
 
-func (c *Client) resolveTargets(ctx context.Context, spec JobSpec) ([]string, error) {
-	// Discover the live target set with a quick test.ping (also our liveness model).
-	res, err := c.Run(ctx, JobSpec{Target: spec.Target, TgtType: spec.TgtType, Fun: "test.ping"})
-	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
-		return nil, err
+// resolveTargets discovers the target set with a test.ping, which is also our
+// liveness model: the job goes only to minions that answer.
+//
+// The ones that do not answer are returned too, with their ping outcome, so
+// the batched result can report them (CauseNotSent) instead of silently
+// shrinking the fleet the caller asked about.
+func (c *Client) resolveTargets(ctx context.Context, spec JobSpec, cfg runConfig) (live []string, skipped []MinionResult, err error) {
+	res, err := c.Run(ctx, JobSpec{Target: spec.Target, TgtType: spec.TgtType, Fun: "test.ping"},
+		WithSaltTimeout(cfg.saltTimeout), WithGatherTimeout(cfg.gatherTimeout))
+	if err != nil {
+		return nil, nil, err
 	}
-	return res.Responders(), nil
+	for _, cmd := range res.Commands {
+		for id, m := range cmd.Minions {
+			if m.Status == StatusResponded {
+				live = append(live, id)
+			} else {
+				skipped = append(skipped, MinionResult{ID: id, Status: StatusNoResponse, Cause: CauseNotSent})
+			}
+		}
+	}
+	sort.Strings(live)
+	sort.Slice(skipped, func(i, j int) bool { return skipped[i].ID < skipped[j].ID })
+	return live, skipped, nil
 }
 
 func (c *Client) submitClientBatch(ctx context.Context, spec JobSpec, cfg runConfig) (*Submission, error) {
-	targets, err := c.resolveTargets(ctx, spec)
+	if cfg2, err := c.resolveLiveness(ctx, cfg); err != nil {
+		return nil, err
+	} else {
+		cfg = cfg2
+	}
+	targets, _, err := c.resolveTargets(ctx, spec, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -663,6 +1031,9 @@ func (c *Client) submitClientBatch(ctx context.Context, spec JobSpec, cfg runCon
 			continue // a chunk's minions vanished between resolve and submit
 		}
 		if err != nil {
+			if job.JID != "" {
+				sub.Jobs = append(sub.Jobs, job) // may be running: keep the jid
+			}
 			return sub, err
 		}
 		sub.Jobs = append(sub.Jobs, job)
@@ -670,17 +1041,35 @@ func (c *Client) submitClientBatch(ctx context.Context, spec JobSpec, cfg runCon
 	return sub, nil
 }
 
+// runClientBatch fans the job out in chunks, each its own async job, and
+// merges them into one CommandResult.
+//
+// Every targeted minion is accounted for in the merged result, whatever
+// happened to it: one that did not answer discovery, or whose chunk's submit
+// was rejected, is StatusNoResponse with CauseNotSent; one whose chunk's submit
+// may or may not have landed stays pending under that chunk's jid. Submit
+// errors are returned (joined), never swallowed.
 func (c *Client) runClientBatch(ctx context.Context, spec JobSpec, cfg runConfig) (*Result, error) {
-	targets, err := c.resolveTargets(ctx, spec)
+	targets, skipped, err := c.resolveTargets(ctx, spec, cfg)
 	if err != nil {
-		return &Result{}, err
+		res := &Result{}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			// Discovery was cut short; nothing was sent.
+			res.Commands = []CommandResult{{Client: ClientLocal, Fun: spec.Fun, Minions: map[string]MinionResult{}}}
+		}
+		return res, err
 	}
 	chunks := chunkTargets(targets, spec.Batch)
 	merged := CommandResult{Client: ClientLocal, Fun: spec.Fun, Minions: map[string]MinionResult{}}
+	for _, m := range skipped {
+		merged.Targeted = append(merged.Targeted, m.ID)
+		merged.Minions[m.ID] = m
+	}
 	var mu sync.Mutex
 	sem := make(chan struct{}, max(1, cfg.batchConcurrency))
 	var wg sync.WaitGroup
 	var canceled bool
+	var errs []error
 	// Every chunk is its own job. Keeping only the first jid — as this once
 	// did — handed an interrupted batched run one recoverable job out of N,
 	// which is precisely what the engine promises never to happen
@@ -699,14 +1088,38 @@ func (c *Client) runClientBatch(ctx context.Context, spec JobSpec, cfg runConfig
 			js.TgtType = TgtList
 			js.Batch = ""
 			job, err := c.submitOne(ctx, js)
+			if errors.Is(err, errNoMatch) {
+				return // its minions vanished between discovery and submit
+			}
 			if err != nil {
+				mu.Lock()
+				defer mu.Unlock()
+				errs = append(errs, err)
+				st, cause := StatusNoResponse, CauseNotSent
+				if job.JID != "" {
+					// It may have landed: unknown, not failed, and the jid is
+					// how to find out.
+					st, cause = StatusPending, CauseNone
+					chunkJIDs = append(chunkJIDs, job.JID)
+				}
+				for _, id := range chunk {
+					merged.Targeted = append(merged.Targeted, id)
+					merged.Minions[id] = MinionResult{ID: id, Status: st, Cause: cause}
+				}
+				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					canceled = true
+				}
 				return
 			}
 			if cfg.onSubmit != nil {
 				cfg.onSubmit(job)
 			}
-			cr := c.gather(ctx, job, cfg)
+			cr, gerr := c.gather(ctx, job, cfg)
 			mu.Lock()
+			defer mu.Unlock()
+			if gerr != nil {
+				errs = append(errs, gerr)
+			}
 			merged.Targeted = append(merged.Targeted, cr.Targeted...)
 			for id, m := range cr.Minions {
 				merged.Minions[id] = m
@@ -717,11 +1130,11 @@ func (c *Client) runClientBatch(ctx context.Context, spec JobSpec, cfg runConfig
 			if cr.Reason == ReasonCanceled || cr.Reason == ReasonDeadline {
 				canceled = true
 			}
-			mu.Unlock()
 		}(chunk)
 	}
 	wg.Wait()
 	sort.Strings(chunkJIDs)
+	sort.Strings(merged.Targeted)
 	if len(chunkJIDs) > 0 {
 		merged.JID, merged.ExtraJIDs = chunkJIDs[0], chunkJIDs[1:]
 	}
@@ -731,6 +1144,9 @@ func (c *Client) runClientBatch(ctx context.Context, spec JobSpec, cfg runConfig
 			return res, context.DeadlineExceeded
 		}
 		return res, context.Canceled
+	}
+	if err := errors.Join(errs...); err != nil {
+		return res, err
 	}
 	merged.Complete = true
 	res.Commands[0] = merged

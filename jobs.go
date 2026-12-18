@@ -95,7 +95,7 @@ func decodeJob(jid string, body []byte) (*JobResult, error) {
 		// No info array. On cherrypy this never happens (a missing jid still
 		// returns info[0].Error); other modules (e.g. rest_tornado) shape /jobs
 		// differently. Treat it as "no data this poll" rather than not-found, so
-		// the gather keeps reconciling via the event bus + settle window instead
+		// the gather keeps reconciling via the event bus + liveness checks instead
 		// of bailing. (cherrypy-first: we don't parse the tornado shape here.)
 		return &JobResult{Result: CommandResult{JID: jid, Minions: map[string]MinionResult{}, raw: body}}, nil
 	}
@@ -149,7 +149,7 @@ func decodeJob(jid string, body []byte) (*JobResult, error) {
 	// that "noresponse" told an operator checking on an in-flight job that it had
 	// failed. Only the gather earns the stronger claim, by probing with
 	// saltutil.find_job (run.go) — which is also where pending is promoted to
-	// no-response once the settle window closes.
+	// no-response once it fails the liveness checks.
 	for _, id := range info.Minions {
 		if _, ok := jr.Result.Minions[id]; !ok {
 			jr.Result.Minions[id] = MinionResult{ID: id, Status: StatusPending}

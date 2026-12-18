@@ -235,6 +235,7 @@ type ndjsonMinion struct {
 	JID     string          `json:"jid,omitempty"`
 	ID      string          `json:"id"`
 	Status  string          `json:"status"`
+	Cause   string          `json:"cause,omitempty"`
 	Retcode *int            `json:"retcode"`
 	Return  json.RawMessage `json:"return"`
 }
@@ -263,7 +264,7 @@ func minionLine(jid string, m papurika.MinionResult) ndjsonMinion {
 	if len(ret) == 0 {
 		ret = json.RawMessage("null")
 	}
-	return ndjsonMinion{Type: "minion", JID: jid, ID: m.ID, Status: m.Status.String(), Retcode: m.Retcode, Return: ret}
+	return ndjsonMinion{Type: "minion", JID: jid, ID: m.ID, Status: m.Status.String(), Cause: m.Cause.String(), Retcode: m.Retcode, Return: ret}
 }
 
 // writeNDJSON emits a complete (non-streamed) result as NDJSON: a submitted line
@@ -421,7 +422,7 @@ func renderExecMinions(w io.Writer, c papurika.CommandResult, g glyphs) {
 		m := c.Minions[id]
 		switch {
 		case m.Status == papurika.StatusNoResponse:
-			fmt.Fprintf(w, "  %s %s   (no response)\n", g.dim("⋯"), id)
+			fmt.Fprintf(w, "  %s %s   (%s)\n", g.dim("⋯"), id, noResponseText(m.Cause))
 			nr++
 		case m.Status == papurika.StatusPending:
 			fmt.Fprintf(w, "  %s %s   (pending)\n", g.dim("⋯"), id)
@@ -442,6 +443,23 @@ func renderExecMinions(w io.Writer, c papurika.CommandResult, g glyphs) {
 		line += fmt.Sprintf(" · %d pending", pend)
 	}
 	fmt.Fprintf(w, "%s\n\n", line)
+}
+
+// noResponseText says why a minion has no return, in words an operator can act
+// on: whether it is down, never got the job, or is up with no record of it.
+func noResponseText(c papurika.Cause) string {
+	switch c {
+	case papurika.CauseMissing:
+		return "no response: absent when the job was published"
+	case papurika.CauseUnreachable:
+		return "no response: did not answer liveness checks"
+	case papurika.CauseLost:
+		return "no response: up, but has no record of the job — it may or may not have run"
+	case papurika.CauseNotSent:
+		return "not sent: did not answer discovery, or its batch was rejected"
+	default:
+		return "no response"
+	}
 }
 
 // renderMinionValue renders one minion's exec return in full — never truncated.
@@ -1138,8 +1156,16 @@ func exitCode(res *papurika.Result, err error, policy failPolicy, allowNoRespons
 	view := schema.FromResult(res)
 	s := view.Summary
 	if s.Targeted == 0 {
-		if s.Outcome == schema.OutcomeNoMatch {
+		switch s.Outcome {
+		case schema.OutcomeNoMatch:
 			return exitNoMatch // local target hit nothing
+		case schema.OutcomeFailed:
+			// A runner/wheel that salt reported as failed, or that returned
+			// its usage text for invalid arguments (with success:true).
+			if policy == failNone {
+				return exitOK
+			}
+			return exitPolicyFail
 		}
 		return exitOK // runner/wheel value
 	}

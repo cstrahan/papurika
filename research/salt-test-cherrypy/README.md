@@ -25,6 +25,8 @@ scripts/NN_*.py           probe scripts, runnable with `uv run` (20/21/22 = stat
 scripts/23_highstate_render.sh   captures salt's own highstate text renders (salt-call --local)
 scripts/24_async_liveness_findjob.py   async-gather liveness + saltutil.find_job (needs a 2nd minion; leaves it DEAD)
 scripts/26_saltutil_running.py   per-minion saltutil.running shape, vs the runner's inverted jobs.active view (needs a 2nd minion)
+scripts/27_async_findjob_probe.py   the ASYNC find_job liveness check + async list-targeted kill_job (leaves minion2 running)
+scripts/28_restricted_user_findjob.py   what a restricted eauth user can do for liveness (creates OS user saltguest)
 out/*.json                captured responses (the numbered suite; version-parallel in out-3006/)
 out-state-shapes/*.json   captured responses for the state.apply shape + concurrency probes
 out-highstate-cli/*.txt   salt's rendered highstate output across its formatting modes

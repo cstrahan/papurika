@@ -253,7 +253,7 @@ removing one fails the build.
       "tgt": "*", "tgt_type": "glob", "jid": "20260627222840835836",
       "minions": [
         { "id": "builtin.minion",  "status": "responded", "retcode": 0, "return": true },
-        { "id": "builtin.minion2", "status": "noresponse", "retcode": null, "return": null }
+        { "id": "builtin.minion2", "status": "noresponse", "cause": "unreachable", "retcode": null, "return": null }
       ] }
   ]
 }
@@ -267,9 +267,14 @@ nothing is hidden and scripts branch on `retcode`. `jid`, raw `return`, and `out
 already merged into one `minions[]` by the library before rendering.
 
 **`pending` vs `noresponse` is an evidence distinction, and the summary keeps
-them in separate buckets.** `noresponse` is a *claim*: the gather's settle window
-elapsed and a `saltutil.find_job` probe found the minion not running the job
-(async.md §G). `pending` is the absence of a claim — the minion has not answered
+them in separate buckets.** `noresponse` is a *claim*: the gather's liveness
+checks (`saltutil.find_job`) twice found the minion not running the job, or
+could not reach it (async.md §B). Its `cause` says which, and is present only
+with `noresponse`: `missing` (absent when the job was published), `unreachable`
+(did not answer two checks), `lost` (up, but not running the job and no return
+recorded — whether it ran is unknown), `not_sent` (client-side batching never
+sent it the job). The NDJSON `minion` line carries the same field, and pretty
+output says it in words. `pending` is the absence of a claim — the minion has not answered
 *yet*. A bare job-cache read can only ever produce `pending`, because
 `GET /jobs/<jid>` simply omits whoever has not returned and says nothing about
 why; so `papurika job <jid>` on a job that is still running reports
@@ -451,12 +456,23 @@ running, which is what `papurika job <jid>` reads out of the cache, exits **0**:
 nothing has failed yet. See §B.
 
 **Down minion → 1, not 124.** A genuinely-down minion is a *normal* partial
-completion: the gather **settle window** (async.md §B) elapses, the minion is
-reported `noresponse`, and the exit code follows `--fail` (1 by default). Exit
-**124** is reserved for the **hard** `--timeout` actually elapsing. So
-`papurika ping '*'` with one box down exits 1; `papurika --timeout 2s run '*'
-'sleep 60'` exits 124. Tune the settle window with `--salt-timeout` /
-`--gather-timeout`.
+completion: it fails two **liveness checks** (async.md §B), is reported
+`noresponse`, and the exit code follows `--fail` (1 by default). Exit **124** is
+reserved for the **hard** `--timeout` actually elapsing. So `papurika ping '*'`
+with one box down exits 1; `papurika --timeout 2s run '*' 'sleep 60'` exits
+124. Tune the checks with `--salt-timeout` / `--gather-timeout`, or the
+profile's `salt_timeout` / `gather_job_timeout` / `master_timeouts`.
+
+**Liveness unavailable → the error's class.** When the liveness checks cannot
+be run at all (refused, or two rounds that produced no answer), papurika stops
+rather than guess: the result keeps the jid and the minions stay `pending`,
+and the exit code is the error's (69 for a server/transport failure, 77 for
+an authorization refusal).
+
+**Runner / wheel failure → 1.** A master-side command reported as failed —
+`success: false`, or salt's invalid-arguments usage text, which comes back with
+`success: true` — has `outcome: failed` and exits 1 under the default `--fail`
+policy (0 under `--fail none`).
 
 ---
 
@@ -521,8 +537,9 @@ result keeps normal-path output far less noisy. Worth it.
 | `--output json\|pretty\|yaml\|raw` | render mode (pretty TTY / json piped) | — |
 | targeting selectors (§A) | `-L -E -G --grain-pcre -I --pillar-pcre -R -C -N` | `tgt_type` |
 | `--timeout DUR` | **hard** wall-clock deadline (ctx); hitting it → exit 124 | — |
-| `--salt-timeout DUR` | settle window: initial wait for returns | — |
-| `--gather-timeout DUR` | settle window: quiet period (extended per return) before settling non-responders → exit per `--fail` | — |
+| `--salt-timeout DUR` | liveness: salt's `timeout` — how long returns may stay quiet before pending minions are asked (`saltutil.find_job`) whether they are still running the job. Default: profile `salt_timeout`, else 5s | — |
+| `--gather-timeout DUR` | liveness: salt's `gather_job_timeout` — how long each check waits for answers. Two failed checks settle a minion as `noresponse` → exit per `--fail`. Default: profile `gather_job_timeout`, else 10s | — |
+| `--master-timeouts` | liveness: use the master's own two values (needs wheel access). Strict: fails before submitting if they cannot be read | — |
 | `--batch N\|N%` | batch size (both modes) | `JobSpec.Batch` |
 | `--batch-mode client\|server` | **default `client`**: chunk + fan out, keeping jids and live progress. `server` is salt's `local_batch`: no jid, no progress (warned on stderr) | adds `WithServerBatch()` |
 | `--batch-concurrency N` | max client-side batch chunks gathered at once (default 8; ignored under `--batch-mode server`) | — |

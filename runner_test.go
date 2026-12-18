@@ -181,11 +181,11 @@ func TestExecAsyncDeadlineKeepsTheJID(t *testing.T) {
 	}
 }
 
-func TestExecAsyncRejectsNonAsyncClients(t *testing.T) {
+func TestExecAsyncRejectsMinionClients(t *testing.T) {
 	srv := &asyncRunnerServer{}
 	c := newTestClient(t, srv.start(t))
 
-	for _, ct := range []ClientType{ClientRunner, ClientLocal, ClientWheel} {
+	for _, ct := range []ClientType{ClientLocal, ClientLocalAsync} {
 		_, err := c.ExecAsync(context.Background(), Command{Client: ct, Fun: "x"})
 		if !errors.Is(err, ErrUnsupported) {
 			t.Errorf("client %q: err = %v, want ErrUnsupported", ct, err)
@@ -193,6 +193,22 @@ func TestExecAsyncRejectsNonAsyncClients(t *testing.T) {
 	}
 	if n := srv.submits.Load(); n != 0 {
 		t.Errorf("sent %d requests for an unsupported client; want 0", n)
+	}
+}
+
+// Runner("…") builds a sync runner command; ExecAsync is async by definition,
+// so it takes that and runs it as runner_async rather than rejecting it.
+func TestExecAsyncAcceptsWhatRunnerBuilds(t *testing.T) {
+	srv := &asyncRunnerServer{sse: true}
+	c := newTestClient(t, srv.start(t))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	res, err := c.ExecAsync(ctx, Runner("jobs.active"))
+	if err != nil {
+		t.Fatalf("ExecAsync(Runner(...)) = %v", err)
+	}
+	if res.Commands[0].JID != asyncJID {
+		t.Errorf("jid = %q, want %q", res.Commands[0].JID, asyncJID)
 	}
 }
 

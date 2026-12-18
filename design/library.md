@@ -72,6 +72,9 @@ func WithCredentials(user string, secret config.SecretSource) Option
 func WithTokenCache(s tokencache.Store) Option   // default: XDG file store
 func WithRetryPolicy(RetryPolicy) Option
 func WithLogger(*slog.Logger) Option             // diagnostics; defaults to no-op
+// Liveness timings (async.md §B): salt's `timeout` / `gather_job_timeout`.
+func WithLivenessTimeouts(timeout, gatherJobTimeout time.Duration) Option // 0 = salt's default
+func WithMasterLivenessTimeouts() Option         // read the master's; strict (errors, never falls back)
 
 func New(masterURL string, opts ...Option) (*Client, error)
 func NewFromConfig(cfg *config.Config, profile string, opts ...Option) (*Client, error)
@@ -92,7 +95,10 @@ func (c *Client) Run(ctx context.Context, spec JobSpec, opts ...RunOption) (*Res
 func (c *Client) Submit(ctx context.Context, spec JobSpec, opts ...RunOption) (*Submission, error)
 func (c *Client) Watch(ctx context.Context, jids []string, want WatchState, opts ...RunOption) (map[string]*Result, error)
 func (c *Client) Ping(ctx context.Context, target, tgtType string, opts ...RunOption) (*Result, error)
-func (c *Client) Kill(ctx context.Context, jid string) (*Result, error)  // saltutil.kill_job
+func (c *Client) Kill(ctx context.Context, jid string, opts ...RunOption) (*Result, error)
+    // saltutil.kill_job, async, list-targeted at the job's pending minions — never "*"
+func (c *Client) ExecAsync(ctx context.Context, cmd Command, opts ...RunOption) (*Result, error)
+    // runner/wheel via runner_async/wheel_async (async.md §B.1); accepts Runner()/Wheel()
 
 // Jobs / events.
 func (c *Client) Job(ctx context.Context, jid string) (*JobResult, error)   // GET /jobs/<jid>
@@ -171,8 +177,12 @@ type Result struct {
 
 func (r *Result) JIDs() []string          // every jid this result touched
 func (r *Result) Responders() []string    // minions with StatusResponded
-func (r *Result) NonResponders() []string // targeted − returned (async.md §G)
+func (r *Result) NonResponders() []string // settled StatusNoResponse — see Cause (async.md §G)
+func (r *Result) Pending() []string       // no outcome yet; after a deadline, possibly still running
+func (r *Result) Minion(id string) (MinionResult, bool) // one minion; Status says which case
 func (r *Result) Failed() []MinionResult  // responded but retcode!=0, or StatusError/state-fail
+
+func (c CommandResult) OK() bool // runner/wheel: success:false or RunnerFailed => false
 
 // CommandResult is one lowstate command's outcome.
 type CommandResult struct {
@@ -201,6 +211,7 @@ type CommandResult struct {
 type MinionResult struct {
     ID      string
     Status  Status
+    Cause   Cause       // why, when StatusNoResponse (async.md §G); CauseNone otherwise
     Retcode *int        // from full_return; nil if unavailable
     Value   RawValue    // the function's return value, unwrapped
     raw     json.RawMessage
@@ -210,9 +221,18 @@ type Status int
 const (
     StatusPending    Status = iota // targeted, not yet returned (zero value)
     StatusResponded                // returned a value
-    StatusNoResponse               // targeted but never returned
+    StatusNoResponse               // concluded it will not return; Cause says why
     StatusError                    // structured per-minion error (e.g. "'x' is not available.")
     StatusNotMatched               // target matched no minion
+)
+
+type Cause int
+const (
+    CauseNone        Cause = iota
+    CauseMissing                   // master flagged it absent at publish
+    CauseUnreachable               // two consecutive unanswered liveness checks
+    CauseLost                      // up, not running the job, no return: did it run? unknown
+    CauseNotSent                   // client-side batching never sent it the job
 )
 ```
 
@@ -258,8 +278,8 @@ job-cache read carries no evidence about *why* a minion is missing from
 there. So `Job`/`decodeJob` synthesizes `StatusPending`, never `StatusNoResponse`:
 asserting down-ness from that shape told callers of `Client.Job` that a perfectly
 healthy in-flight job had failed. Only the gather earns the stronger claim, by
-probing with `saltutil.find_job` and promoting pending → no-response when the
-settle window closes (`async.md` §G). Internal consumers of `Job` (the gather's
+probing with `saltutil.find_job` and promoting pending → no-response after two
+failed checks, with a `Cause` (`async.md` §B, §G). Internal consumers of `Job` (the gather's
 poll, `Watch`, `pollMaster`) read only `StatusResponded`, so the distinction costs
 them nothing.
 
@@ -573,6 +593,11 @@ type Profile struct {
     VerifySSL       *bool  `toml:"verify_ssl"`        // default true
     CACert          string `toml:"ca_cert"`           // optional pinned CA
     Timeout         string `toml:"timeout"`           // client wall-clock budget, e.g. "120s"
+
+    // Liveness timings (async.md §B). Unset: salt's defaults, 5s / 10s.
+    SaltTimeout      string `toml:"salt_timeout"`       // e.g. "60s" — match a busy master's `timeout`
+    GatherJobTimeout string `toml:"gather_job_timeout"` // e.g. "60s"
+    MasterTimeouts   bool   `toml:"master_timeouts"`    // read both from the master; strict; exclusive with the above
 }
 
 func Load(paths ...string) (*Config, error)
@@ -598,7 +623,7 @@ password_command = ["pass", "show", "salt/gcp"]
 ```
 
 **XDG paths** (fixes pepper §2.10):
-- Config: `$XDG_CONFIG_HOME/papurika/config.toml` (fallback `~/.config/papurika/config.toml`); legacy `~/.pepperrc`-style path read if present, with a deprecation warning.
+- Config: `$XDG_CONFIG_HOME/papurika/config.toml`, or `~/.config/papurika/config.toml` **only when `XDG_CONFIG_HOME` is unset** (per the XDG spec it is the default, not a second location); then the legacy `~/.papurika.toml`. To isolate a test from the developer's config completely, pass `--config` (the legacy file lives in `$HOME`).
 - Token cache: `$XDG_CACHE_HOME/papurika/tokens/` (fallback `~/.cache/papurika/tokens/`).
 
 **Precedence:** flags > env (`PAPURIKA_*`) > config file (selected profile) > defaults.

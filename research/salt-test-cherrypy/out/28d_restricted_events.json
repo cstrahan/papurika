@@ -1,0 +1,13 @@
+{
+  "note": "GET /events as saltguest: HTTP status, then every tag seen in ~5s",
+  "check_jid": "20261218205033612173",
+  "seen": [
+    {
+      "status": 200
+    },
+    "salt/job/20261218205033612173/new",
+    "salt/job/20261218205033612173/publish",
+    "salt/job/error",
+    "salt/job/20261218205033612173/ret/builtin.minion"
+  ]
+}

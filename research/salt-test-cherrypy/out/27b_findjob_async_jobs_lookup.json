@@ -1,0 +1,82 @@
+{
+  "request": {
+    "path": "/jobs/20261218202146796111_57abd0c04f",
+    "body": null
+  },
+  "status_code": 200,
+  "response_headers": {
+    "Content-Type": "application/json",
+    "Server": "CherryPy/18.10.0",
+    "Date": "Fri, 18 Dec 2026 20:21:58 GMT",
+    "Allow": "GET, HEAD, POST",
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Expose-Headers": "GET, POST",
+    "Access-Control-Allow-Credentials": "true",
+    "Cache-Control": "private",
+    "Vary": "Accept-Encoding",
+    "Content-Length": "889",
+    "Set-Cookie": "session_id=2dfd3584a4f33753650efa8df07e0ec8d30543ac; expires=Sat, 19 Dec 2026 06:21:58 GMT; Max-Age=36000; Path=/"
+  },
+  "response_body": {
+    "info": [
+      {
+        "jid": "20261218202146796111_57abd0c04f",
+        "Function": "saltutil.find_job",
+        "Arguments": [
+          "20261218202143777822"
+        ],
+        "Target": [
+          "builtin.minion",
+          "builtin.minion2"
+        ],
+        "Target-type": "list",
+        "User": "saltdev",
+        "Minions": [
+          "builtin.minion",
+          "builtin.minion2"
+        ],
+        "StartTime": "2026, Dec 18 20:21:46.796111",
+        "Result": {
+          "builtin.minion": {
+            "return": {
+              "pid": 1027,
+              "fun": "test.sleep",
+              "arg": [
+                40
+              ],
+              "tgt": "builtin.minion",
+              "jid": "20261218202143777822",
+              "ret": "",
+              "tgt_type": "glob",
+              "user": "saltdev",
+              "resource_targets": [],
+              "pure_resource_target": false,
+              "minion_is_target": true
+            },
+            "retcode": 0,
+            "success": true
+          }
+        }
+      }
+    ],
+    "return": [
+      {
+        "builtin.minion": {
+          "pid": 1027,
+          "fun": "test.sleep",
+          "arg": [
+            40
+          ],
+          "tgt": "builtin.minion",
+          "jid": "20261218202143777822",
+          "ret": "",
+          "tgt_type": "glob",
+          "user": "saltdev",
+          "resource_targets": [],
+          "pure_resource_target": false,
+          "minion_is_target": true
+        }
+      }
+    ]
+  }
+}

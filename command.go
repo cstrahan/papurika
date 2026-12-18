@@ -94,6 +94,16 @@ type Command struct {
 	Extra map[string]any
 }
 
+// masterSide reports whether the client runs on the master (runner, wheel)
+// rather than targeting minions.
+func (ct ClientType) masterSide() bool {
+	switch ct {
+	case ClientRunner, ClientRunnerAsync, ClientWheel, ClientWheelAsync:
+		return true
+	}
+	return false
+}
+
 // Local builds a "local" execution command against tgt.
 func Local(tgt, fun string, args ...any) Command {
 	return Command{Client: ClientLocal, Tgt: tgt, Fun: fun, Arg: args}

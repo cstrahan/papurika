@@ -1,0 +1,72 @@
+{
+  "probe_jid": "20261218202158995955_42e92e29df",
+  "events": [
+    {
+      "t": 0.019,
+      "tag": "salt/job/20261218202158995955_42e92e29df/new",
+      "data": {
+        "data": {
+          "jid": "20261218202158995955_42e92e29df",
+          "tgt_type": "list",
+          "tgt": [
+            "builtin.minion"
+          ],
+          "user": "saltdev",
+          "fun": "saltutil.find_job",
+          "arg": [
+            "20000101000000000000"
+          ],
+          "minions": [
+            "builtin.minion"
+          ],
+          "missing": [],
+          "_stamp": "2026-12-18T20:21:59.015631+00:00"
+        },
+        "tag": "salt/job/20261218202158995955_42e92e29df/new"
+      }
+    },
+    {
+      "t": 0.023,
+      "tag": "salt/job/20261218202158995955_42e92e29df/publish",
+      "data": {
+        "data": {
+          "fun": "saltutil.find_job",
+          "arg": [
+            "20000101000000000000"
+          ],
+          "tgt": [
+            "builtin.minion"
+          ],
+          "jid": "20261218202158995955_42e92e29df",
+          "ret": "",
+          "tgt_type": "list",
+          "user": "saltdev",
+          "_stamp": "2026-12-18T20:21:59.019004+00:00"
+        },
+        "tag": "salt/job/20261218202158995955_42e92e29df/publish"
+      }
+    },
+    {
+      "t": 0.045,
+      "tag": "salt/job/20261218202158995955_42e92e29df/ret/builtin.minion",
+      "data": {
+        "data": {
+          "cmd": "_return",
+          "id": "builtin.minion",
+          "success": true,
+          "return": {},
+          "retcode": 0,
+          "jid": "20261218202158995955_42e92e29df",
+          "fun": "saltutil.find_job",
+          "fun_args": [
+            "20000101000000000000"
+          ],
+          "user": "saltdev",
+          "_stamp": "2026-12-18T20:21:59.041393+00:00",
+          "ts": 1797625319
+        },
+        "tag": "salt/job/20261218202158995955_42e92e29df/ret/builtin.minion"
+      }
+    }
+  ]
+}

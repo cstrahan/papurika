@@ -118,6 +118,16 @@
       "description": "One minion's outcome. A command that ran and failed is status \"responded\" with a non-zero retcode — failure is not a separate status, so \"the minion answered\" and \"the thing it ran worked\" stay separate questions.",
       "type": "object",
       "properties": {
+        "cause": {
+          "description": "Why the minion is \"noresponse\", present only with that status. Open vocabulary. \"missing\": the master flagged it absent at publish, so it never got the job. \"unreachable\": it did not answer two consecutive saltutil.find_job liveness checks. \"lost\": it answered them -- it is up -- but was not running the job and no return was recorded. \"not_sent\": papurika never sent it the job (client-side batching skips a minion that did not answer discovery). With \"unreachable\" and \"lost\" it is unknown whether the job ran.",
+          "type": "string",
+          "examples": [
+            "missing",
+            "unreachable",
+            "lost",
+            "not_sent"
+          ]
+        },
         "id": {
           "description": "Minion id.",
           "type": "string"
@@ -133,7 +143,7 @@
           "description": "The minion's return value, exactly as salt sent it. Any JSON — shape depends on the function; a state run returns a map of state id to result, or an array of error strings if the run never started."
         },
         "status": {
-          "description": "Whether and how the minion answered. Open vocabulary. \"noresponse\" is a claim (probed and found absent); \"pending\" is the absence of one (has not answered yet) — treating pending as failure reports a healthy in-flight job as broken.",
+          "description": "Whether and how the minion answered. Open vocabulary. \"noresponse\" is a claim (concluded it will not return; see cause); \"pending\" is the absence of one (has not answered yet) — treating pending as failure reports a healthy in-flight job as broken.",
           "type": "string",
           "examples": [
             "responded",
@@ -200,7 +210,7 @@
           }
         },
         "noresponse": {
-          "description": "Minions probed with saltutil.find_job and found not running the job.",
+          "description": "Minions papurika concluded will not return: they failed two saltutil.find_job liveness checks, the master flagged them absent, or (client-side batching) they were never sent the job. Each minion's cause says which.",
           "type": "integer"
         },
         "outcome": {

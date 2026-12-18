@@ -1,0 +1,91 @@
+{
+  "note": "every salt/job/<probe-jid>/ event for 12s after submit; 't' is seconds after submit. The DOWN minion never produces a ret event.",
+  "probe_jid": "20261218202146796111_57abd0c04f",
+  "running_jid": "20261218202143777822",
+  "events": [
+    {
+      "t": 0.057,
+      "tag": "salt/job/20261218202146796111_57abd0c04f/new",
+      "data": {
+        "data": {
+          "jid": "20261218202146796111_57abd0c04f",
+          "tgt_type": "list",
+          "tgt": [
+            "builtin.minion",
+            "builtin.minion2"
+          ],
+          "user": "saltdev",
+          "fun": "saltutil.find_job",
+          "arg": [
+            "20261218202143777822"
+          ],
+          "minions": [
+            "builtin.minion",
+            "builtin.minion2"
+          ],
+          "missing": [],
+          "_stamp": "2026-12-18T20:21:46.852735+00:00"
+        },
+        "tag": "salt/job/20261218202146796111_57abd0c04f/new"
+      }
+    },
+    {
+      "t": 0.065,
+      "tag": "salt/job/20261218202146796111_57abd0c04f/publish",
+      "data": {
+        "data": {
+          "fun": "saltutil.find_job",
+          "arg": [
+            "20261218202143777822"
+          ],
+          "tgt": [
+            "builtin.minion",
+            "builtin.minion2"
+          ],
+          "jid": "20261218202146796111_57abd0c04f",
+          "ret": "",
+          "tgt_type": "list",
+          "user": "saltdev",
+          "_stamp": "2026-12-18T20:21:46.860749+00:00"
+        },
+        "tag": "salt/job/20261218202146796111_57abd0c04f/publish"
+      }
+    },
+    {
+      "t": 0.096,
+      "tag": "salt/job/20261218202146796111_57abd0c04f/ret/builtin.minion",
+      "data": {
+        "data": {
+          "cmd": "_return",
+          "id": "builtin.minion",
+          "success": true,
+          "return": {
+            "pid": 1027,
+            "fun": "test.sleep",
+            "arg": [
+              40
+            ],
+            "tgt": "builtin.minion",
+            "jid": "20261218202143777822",
+            "ret": "",
+            "tgt_type": "glob",
+            "user": "saltdev",
+            "resource_targets": [],
+            "pure_resource_target": false,
+            "minion_is_target": true
+          },
+          "retcode": 0,
+          "jid": "20261218202146796111_57abd0c04f",
+          "fun": "saltutil.find_job",
+          "fun_args": [
+            "20261218202143777822"
+          ],
+          "user": "saltdev",
+          "_stamp": "2026-12-18T20:21:46.892038+00:00",
+          "ts": 1797625306
+        },
+        "tag": "salt/job/20261218202146796111_57abd0c04f/ret/builtin.minion"
+      }
+    }
+  ]
+}

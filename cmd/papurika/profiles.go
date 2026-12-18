@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/cstrahan/papurika"
 	"github.com/cstrahan/papurika/config"
@@ -295,6 +296,36 @@ func gatherCostLine(info *papurika.ServerInfo, g glyphs) string {
 	return line
 }
 
+// livenessWarning says when papurika's liveness timings are shorter than the
+// master's own. Operators raise those on a busy master, and a liveness check
+// that gives up sooner than the master would reports working minions as dead.
+func livenessWarning(info *papurika.ServerInfo, r *config.Resolved) string {
+	if info.Timeout == nil || info.GatherJobTimeout == nil || r == nil || r.MasterTimeouts || flagMasterTO {
+		return ""
+	}
+	pick := func(flag, prof, def time.Duration) time.Duration {
+		switch {
+		case flag > 0:
+			return flag
+		case prof > 0:
+			return prof
+		}
+		return def
+	}
+	ours := [2]time.Duration{
+		pick(flagSaltTO, r.SaltTimeout, papurika.DefaultSaltTimeout),
+		pick(flagGatherTO, r.GatherJobTimeout, papurika.DefaultGatherJobTimeout),
+	}
+	theirs := [2]time.Duration{time.Duration(*info.Timeout) * time.Second, time.Duration(*info.GatherJobTimeout) * time.Second}
+	if ours[0] >= theirs[0] && ours[1] >= theirs[1] {
+		return ""
+	}
+	return fmt.Sprintf("papurika's liveness checks use %s + %s, shorter than this master's; "+
+		"on a busy master that can report working minions as no-response. "+
+		"Set salt_timeout = %q and gather_job_timeout = %q in the profile, or master_timeouts = true.",
+		ours[0], ours[1], theirs[0].String(), theirs[1].String())
+}
+
 func newServerCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "server",
@@ -340,6 +371,9 @@ func newServerCmd() *cobra.Command {
 				// 15s when it often is not.
 				if info.Timeout != nil || info.GatherJobTimeout != nil {
 					fmt.Fprintf(cmd.OutOrStdout(), "  %s %s\n", g.dim("gather: "), gatherCostLine(info, g))
+					if w := livenessWarning(info, resolvedProfile); w != "" {
+						fmt.Fprintf(cmd.OutOrStdout(), "  %s %s\n", g.dim("        "), g.yellow(w))
+					}
 				} else if info.TimeoutErr != "" {
 					fmt.Fprintf(cmd.OutOrStdout(), "  %s %s\n", g.dim("gather: "),
 						g.yellow("unknown")+g.dim(" ("+firstLine(info.TimeoutErr)+")"))

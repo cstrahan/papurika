@@ -86,9 +86,14 @@ One line per minion; the return value is shown **in full** — never truncated.
 ```
 test.ping  (jid 20260627222840835836)
   ✓ builtin.minion   True
-  ⋯ builtin.minion2   (no response)
+  ⋯ builtin.minion2   (no response: did not answer liveness checks)
 2 targeted · 1 ok · 0 failed · 1 no-response
 ```
+
+A no-response line says why, from `MinionResult.Cause`: *absent when the job
+was published* (`missing`), *did not answer liveness checks* (`unreachable`),
+*up, but has no record of the job — it may or may not have run* (`lost`), or
+*not sent* (`not_sent`, client-side batching).
 
 - `✓` (green) ok / `✗` (red) failed (non-zero retcode or error status) / `⋯` (dim)
   no-response/pending. A non-zero retcode is noted dim after the id: `(retcode N)`.

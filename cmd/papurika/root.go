@@ -24,6 +24,7 @@ var (
 	flagOutput      string
 	flagTimeout     time.Duration
 	flagInsecure    bool
+	flagMasterTO    bool
 	flagNoColor     bool
 	flagVerbose     int
 	flagFail        string
@@ -51,8 +52,9 @@ func newRootCmd() *cobra.Command {
 	pf.StringVar(&flagEauth, "eauth", "", "eauth backend (overrides profile)")
 	pf.StringVarP(&flagOutput, "output", "o", "", "output mode: pretty|json|yaml|ndjson|raw (default: pretty on a TTY, json when piped)")
 	pf.DurationVar(&flagTimeout, "timeout", 0, "hard client wall-clock deadline (exit 124 if hit; 0 = none)")
-	pf.DurationVar(&flagSaltTO, "salt-timeout", 0, "salt initial gather timeout floor")
-	pf.DurationVar(&flagGatherTO, "gather-timeout", 0, "quiet window after which non-responders are settled (normal completion)")
+	pf.DurationVar(&flagSaltTO, "salt-timeout", 0, "liveness: how long returns may stay quiet before quiet minions are asked (saltutil.find_job) whether they are still running the job (default: profile salt_timeout, else salt's 5s)")
+	pf.DurationVar(&flagGatherTO, "gather-timeout", 0, "liveness: how long each such check waits for answers; a minion is reported no-response after failing two checks (default: profile gather_job_timeout, else salt's 10s)")
+	pf.BoolVar(&flagMasterTO, "master-timeouts", false, "liveness: use the master's own timeout and gather_job_timeout (needs wheel access; fails rather than guess if they cannot be read)")
 	pf.BoolVar(&flagInsecure, "insecure", false, "skip TLS certificate verification")
 	pf.StringVar(&flagCACert, "cacert", "", "PEM file of trusted CA certs")
 	pf.BoolVar(&flagNoColor, "no-color", false, "disable ANSI color (also honors NO_COLOR)")
@@ -92,6 +94,10 @@ func newRootCmd() *cobra.Command {
 	return root
 }
 
+// resolvedProfile is the profile buildClient last resolved, for commands that
+// report on the configuration itself (papurika server).
+var resolvedProfile *config.Resolved
+
 // buildClient resolves config + flags into a Client and the output mode.
 func buildClient() (*papurika.Client, error) {
 	cfg, err := config.Load(configPaths()...)
@@ -105,10 +111,13 @@ func buildClient() (*papurika.Client, error) {
 		Insecure:  flagInsecure,
 		CACert:    flagCACert,
 		Timeout:   timeoutStr(),
+
+		MasterTimeouts: flagMasterTO,
 	})
 	if err != nil {
 		return nil, err
 	}
+	resolvedProfile = r
 	opts := []papurika.Option{
 		papurika.WithCredentials(r.User, r.Secret),
 		papurika.WithEauth(r.Eauth),
@@ -117,6 +126,11 @@ func buildClient() (*papurika.Client, error) {
 	}
 	if r.CACert != "" {
 		opts = append(opts, papurika.WithCACert(r.CACert))
+	}
+	if r.MasterTimeouts {
+		opts = append(opts, papurika.WithMasterLivenessTimeouts())
+	} else if r.SaltTimeout > 0 || r.GatherJobTimeout > 0 {
+		opts = append(opts, papurika.WithLivenessTimeouts(r.SaltTimeout, r.GatherJobTimeout))
 	}
 	if lg := buildLogger(); lg != nil {
 		opts = append(opts, papurika.WithLogger(lg))
@@ -138,7 +152,7 @@ func timeoutStr() string {
 	return ""
 }
 
-// timingOpts are the deadline/settle-window options (no progress callback).
+// timingOpts are the deadline and liveness-timing options (no progress callback).
 func timingOpts() []papurika.RunOption {
 	var o []papurika.RunOption
 	if flagTimeout > 0 {

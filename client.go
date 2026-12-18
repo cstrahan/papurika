@@ -45,6 +45,13 @@ type Client struct {
 	evStream  *EventStream
 	evRefs    int
 	evOpening *eventsOpen // non-nil while one caller opens the stream
+
+	// Liveness timings (liveness.go).
+	livenessTimeout          time.Duration
+	livenessGatherJobTimeout time.Duration
+	livenessFromMaster       bool
+	livenessMu               sync.Mutex
+	masterTimeouts           *[2]time.Duration // cached master values
 }
 
 type options struct {
@@ -60,6 +67,10 @@ type options struct {
 	logger     *slog.Logger
 
 	resendOnUnknown bool
+
+	livenessTimeout          time.Duration
+	livenessGatherJobTimeout time.Duration
+	livenessFromMaster       bool
 }
 
 // Option configures a Client.
@@ -99,6 +110,9 @@ func New(masterURL string, opts ...Option) (*Client, error) {
 	for _, fn := range opts {
 		fn(&o)
 	}
+	if o.livenessFromMaster && (o.livenessTimeout > 0 || o.livenessGatherJobTimeout > 0) {
+		return nil, errLivenessOptions
+	}
 	base := strings.TrimRight(masterURL, "/")
 	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
 		return nil, fmt.Errorf("papurika: master URL must include scheme: %q", masterURL)
@@ -132,6 +146,10 @@ func New(masterURL string, opts ...Option) (*Client, error) {
 		log:    logger,
 
 		resendOnUnknown: o.resendOnUnknown,
+
+		livenessTimeout:          o.livenessTimeout,
+		livenessGatherJobTimeout: o.livenessGatherJobTimeout,
+		livenessFromMaster:       o.livenessFromMaster,
 	}, nil
 }
 
@@ -149,6 +167,11 @@ func NewFromConfig(cfg *config.Config, profile string, opts ...Option) (*Client,
 	}
 	if r.CACert != "" {
 		base = append(base, WithCACert(r.CACert))
+	}
+	if r.MasterTimeouts {
+		base = append(base, WithMasterLivenessTimeouts())
+	} else if r.SaltTimeout > 0 || r.GatherJobTimeout > 0 {
+		base = append(base, WithLivenessTimeouts(r.SaltTimeout, r.GatherJobTimeout))
 	}
 	return New(r.MasterURL, append(base, opts...)...)
 }

@@ -392,10 +392,11 @@ key-accepted but its process dead:
   `gather_job_timeout` (e.g. 2) as top-level lowstate fields is honored by the
   local client and cuts it to ~4s; live minions answer in <1s.
 
-**Client design (see `design/async.md` §B):** when the settle window goes quiet,
-re-probe the still-pending minions with `find_job`; keep waiting on the ones still
-running the job, settle the rest as `NoResponse`. This is why a *slow-but-alive*
-minion is never mislabeled — the whole point of the gather.
+**Client design (see `design/async.md` §B):** when returns go quiet, ask the
+still-pending minions with `find_job`; keep waiting on the ones still running
+the job, and settle as `NoResponse` only those that fail **two** checks in a
+row. (Superseded detail: the sync, `timeout=2` form above is how the check was
+first built; §7 records why it was replaced.)
 
 **Captured evidence:** `research/salt-test-cherrypy/scripts/24_async_liveness_findjob.py`
 → `out/24a`–`24f`: the empty `missing` list (`24a`), the down minion never
@@ -405,3 +406,68 @@ appearing in `/jobs` (`24b`), the `find_job` shapes raw and under `full_return`
 `24d`: a dead minion is a non-empty *wrapper* map `{out,ret,retcode}`; it's the
 inner `ret` (a string, not a map) that marks it down — which is what the client's
 `ret`-unwrap keys off.
+
+## 7. The sync 2-second check was wrong under load — the async check (2026-12-18)
+
+**Production evidence.** A deploy tool running `state.apply … test=True`
+against 72 hosts, 16 at a time, through a 4-vCPU master (`worker_threads: 40`,
+GPG-encrypted pillar re-rendering after `pillar_cache_ttl`, load average 25.4,
+master `timeout: 60`) had five hosts reported `minion did not respond` ~46s
+after submit. One of them, looked up afterwards by jid, was
+`status=responded, retcode=0`: it had finished normally. The §6 check was a
+**sync** `local` find_job bounded to `timeout=2, gather_job_timeout=2`, one miss
+settled the minion, and a failed check request settled *every* pending
+minion. A saturated master relays find_job answers through the same busy
+MWorkers as everything else, so 2s was simply too short — a thirtieth of what
+the operators had configured.
+
+**Reproduced on the harness** (3008.3) without load: freeze `builtin.minion2`'s
+main process (`kill -STOP`) from t=3s to t=22s while it runs `test.sleep 25`.
+The job's worker process keeps running; the minion just cannot answer.
+v0.6.0: `noresponse` at ~20s, then `papurika job <jid>` shows
+`responded, retcode 0`. After the change: `responded` at ~25.6s, when the job
+finished.
+
+**How salt's own CLI does it** (`salt/client/__init__.py`, `get_iter_returns`
+and `gather_job_info`): find_job is sent with `run_job` — asynchronously — and
+its returns are read off the event bus for `gather_job_timeout` (default 10,
+not 2); a minion that answers "running" has its own deadline pushed out by
+`timeout`. So a busy master's raised `timeout` buys its minions grace.
+
+**The async check — captured live** (`scripts/27_async_findjob_probe.py` →
+`out/27a`–`27f`):
+
+- `local_async saltutil.find_job <jid>` with a client-supplied `jid` and
+  `tgt_type: list` is accepted; the submit returns `{jid, minions}` listing
+  even the dead minion (`27a`).
+- Answers arrive as `salt/job/<check-jid>/ret/<id>` events within ~30ms on an
+  idle master: running → `return` is the job-info map (`27c`); up-but-idle →
+  `return: {}` (`27d`). The dead minion produces **no** ret event at all.
+- `GET /jobs/<check-jid>` records the answers (`Result.<id>.return` = the map)
+  and omits the dead minion (`27b`) — a usable backstop when the event stream
+  had a gap.
+- `saltutil.kill_job` also works sent `local_async` with a list target
+  (`27e`/`27f`); the killed job then produces no return, and a later
+  find_job answers `{}` — which the client reports as `cause: lost`.
+
+**A restricted eauth user** (`scripts/28_restricted_user_findjob.py` →
+`out/28a`–`28d`): `saltguest`, permitted only `test.ping` and `grains.*`,
+**can** publish `saltutil.find_job` (`28a`, HTTP 200 — the master whitelists it
+for every authenticated user, `whitelist=["saltutil.find_job"]` in
+`salt/master.py` and `salt/daemons/masterapi.py`), is refused `cmd.run` (`28b`,
+401), is refused `GET /jobs/<jid>` (`28c`, **401** — the job cache needs `@jobs`;
+note the body says `Authentication failure of type "token"`, not the
+`Authorization error occurred` a refused publish gets, so a client reads it as
+an expired token: papurika re-logs-in and retries once before giving up), and **does** receive `/events`, including the check's ret event
+(`28d`). So the client must not make the job-cache lookup a requirement for
+liveness: it trusts silence heard over an unbroken event stream, and uses the
+lookup only to cover a gap.
+
+**Resulting client rules** (design/async.md §B): async check under a minted
+jid; answer window = `gather_job_timeout` (salt's default 10s unless the
+caller, the profile or an explicit opt-in to the master's values says
+otherwise); settle after two consecutive failed checks, recording the cause
+(`unreachable` for silence, `lost` for `{}`); a check that could not be sent,
+or whose silence could not be confirmed, is not evidence — two such rounds, or
+one outright refusal, end the gather with `liveness_unavailable`, leaving the
+minions pending.

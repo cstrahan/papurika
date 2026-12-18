@@ -1121,6 +1121,22 @@ Also in the same family: `runner jobs.active` reports its running set as a
 
 ---
 
+## Async `saltutil.find_job` and a restricted user — `out/27*`, `out/28*` (3008.3, 2026-12-18)
+
+Why papurika's liveness check is now async, and why it does not depend on the
+job cache. Full write-up, with the production evidence that prompted it, in
+`research/minion-status-and-liveness.md` §7.
+
+- `local_async` find_job under a client jid works; running → job-info map,
+  idle → `{}`, dead → **no ret event** and absent from `/jobs/<check-jid>`
+  (`27a`–`27d`).
+- `saltutil.kill_job` works as `local_async` with `tgt_type: list` (`27e`/`27f`).
+- A user permitted only `test.ping`/`grains.*` can still publish
+  `saltutil.find_job` (master-side whitelist) and hear its answers on `/events`,
+  but gets **401** on `GET /jobs/<jid>` (`28a`–`28d`).
+
+---
+
 ## Errors & status codes observed
 
 - `POST /minions` → **202 Accepted** (everything else → 200).

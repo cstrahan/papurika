@@ -39,6 +39,19 @@ type Profile struct {
 	VerifySSL *bool  `toml:"verify_ssl"` // nil => default true
 	CACert    string `toml:"ca_cert"`
 	Timeout   string `toml:"timeout"` // e.g. "120s"; client wall-clock budget
+
+	// Liveness timings: salt's `timeout` and `gather_job_timeout`, as papurika
+	// uses them to decide when to ask a quiet minion whether it is still
+	// running the job, and how long to wait for the answer. Unset, they are
+	// salt's defaults (5s, 10s). Set them to your master's values when it
+	// raises them -- a busy master is exactly where a too-short check reports
+	// working minions as dead. `papurika server` shows the master's values.
+	SaltTimeout      string `toml:"salt_timeout"`       // e.g. "60s"
+	GatherJobTimeout string `toml:"gather_job_timeout"` // e.g. "60s"
+	// MasterTimeouts reads both from the master instead (needs the wheel
+	// client and permission for it). Strict: if they cannot be read, commands
+	// fail rather than fall back. Not combinable with the two above.
+	MasterTimeouts bool `toml:"master_timeouts"`
 }
 
 // ProfileSelection reports which profile an invocation will use, and why.
@@ -81,6 +94,11 @@ type Resolved struct {
 	CACert    string
 	Timeout   time.Duration
 	Secret    SecretSource
+
+	// Liveness timings (see Profile); zero means salt's default.
+	SaltTimeout      time.Duration
+	GatherJobTimeout time.Duration
+	MasterTimeouts   bool
 }
 
 // Overrides are higher-precedence values, typically from CLI flags. Empty fields
@@ -93,6 +111,9 @@ type Overrides struct {
 	CACert    string
 	Timeout   string
 	Password  string // explicit secret (e.g. --password / prompt); beats config
+	// MasterTimeouts forces reading the liveness timings from the master,
+	// replacing any salt_timeout / gather_job_timeout the profile sets.
+	MasterTimeouts bool
 }
 
 // DefaultProfileName is the profile used when nothing else selects one — no
@@ -181,6 +202,28 @@ func (c *Config) Resolve(profile string, ov Overrides) (*Resolved, error) {
 		break
 	}
 
+	// Liveness timings.
+	if p.MasterTimeouts && (p.SaltTimeout != "" || p.GatherJobTimeout != "") {
+		return nil, fmt.Errorf("config: profile %q sets master_timeouts and salt_timeout/gather_job_timeout; choose one", profile)
+	}
+	r.MasterTimeouts = p.MasterTimeouts || ov.MasterTimeouts
+	if !r.MasterTimeouts {
+		for _, f := range []struct {
+			key string
+			val string
+			dst *time.Duration
+		}{{"salt_timeout", p.SaltTimeout, &r.SaltTimeout}, {"gather_job_timeout", p.GatherJobTimeout, &r.GatherJobTimeout}} {
+			if f.val == "" {
+				continue
+			}
+			d, err := time.ParseDuration(f.val)
+			if err != nil || d <= 0 {
+				return nil, fmt.Errorf("config: invalid %s %q: want a positive duration such as \"60s\"", f.key, f.val)
+			}
+			*f.dst = d
+		}
+	}
+
 	// Secret precedence: explicit override / env > password_command > plaintext.
 	switch {
 	case ov.Password != "":
@@ -198,17 +241,24 @@ func (c *Config) Resolve(profile string, ov Overrides) (*Resolved, error) {
 	return r, nil
 }
 
-// DefaultConfigPaths returns the XDG config path followed by the legacy fallback.
+// DefaultConfigPaths returns where papurika looks for its config, in order:
+// the XDG config file, then the legacy ~/.papurika.toml.
+//
+// Per the XDG Base Directory spec, ~/.config is only the DEFAULT for
+// $XDG_CONFIG_HOME: when the variable is set, ~/.config is not searched. So
+// pointing XDG_CONFIG_HOME at an empty directory does isolate the config
+// directory -- though not the legacy file in $HOME; to isolate completely,
+// pass an explicit path (--config).
 func DefaultConfigPaths() []string {
 	var paths []string
+	home, herr := os.UserHomeDir()
 	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
 		paths = append(paths, filepath.Join(x, "papurika", "config.toml"))
+	} else if herr == nil {
+		paths = append(paths, filepath.Join(home, ".config", "papurika", "config.toml"))
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		paths = append(paths,
-			filepath.Join(home, ".config", "papurika", "config.toml"),
-			filepath.Join(home, ".papurika.toml"), // legacy fallback
-		)
+	if herr == nil {
+		paths = append(paths, filepath.Join(home, ".papurika.toml")) // legacy fallback
 	}
 	return paths
 }
