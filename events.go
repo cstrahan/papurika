@@ -203,12 +203,19 @@ func (es *EventStream) pulseReconnect() {
 //
 // The stream is refcounted rather than tied to a Client lifetime: it exists
 // only while jobs are in flight, so an idle Client holds no connection and no
-// Close method has to be invented. It is deliberately NOT tied to the caller's
-// context — the gather that happens to open it must not take it down when it
-// finishes while other gathers are still using it.
+// Close method has to be invented. Its lifetime is deliberately NOT tied to
+// the caller's context — the gather that happens to open it must not take it
+// down when it finishes while other gathers are still using it.
 //
-// Returns (nil, no-op) if the stream cannot be opened; callers fall back to
-// polling.
+// Opening it is another matter. The login and the GET /events are work done
+// for this caller, so they give up when the caller does: against a master
+// that accepts connections and never answers, an open under a context with no
+// deadline waits out the HTTP timeout and every retry, and the caller's own
+// deadline never fires. So the open runs under a context the caller's
+// cancellation reaches, and that link is cut once the stream is up.
+//
+// Returns (nil, no-op) if the stream cannot be opened, or the caller gave up
+// while it was opening; callers fall back to polling.
 func (c *Client) acquireEvents(ctx context.Context) (*EventStream, func()) {
 	c.evMu.Lock()
 	defer c.evMu.Unlock()
@@ -218,8 +225,23 @@ func (c *Client) acquireEvents(ctx context.Context) (*EventStream, func()) {
 		return c.evStream, c.releaseEvents
 	}
 	// Either first use, or the previous stream died for good; open a new one.
-	stream, err := c.Events(context.WithoutCancel(ctx))
+	openCtx, abort := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, abort)
+	stream, err := c.Events(openCtx)
+	if !stop() {
+		// The caller's context ended during the open, and abort has run (or
+		// is about to) -- which also cancels a stream that did open, since
+		// its context derives from openCtx. Don't keep a stream that is
+		// already dead.
+		abort()
+		if stream != nil {
+			stream.Close()
+		}
+		c.log.Debug("event stream open abandoned: caller's context ended", "err", ctx.Err())
+		return nil, func() {}
+	}
 	if err != nil {
+		abort()
 		c.log.Debug("event stream unavailable; falling back to polling", "err", err)
 		return nil, func() {}
 	}

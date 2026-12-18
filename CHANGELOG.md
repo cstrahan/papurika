@@ -25,6 +25,19 @@ Add entries here as you go, under these headings (drop the ones you don't use):
 ### Security    — vulnerability fixes
 -->
 
+### Fixed
+
+- **`Run` and `ExecAsync` now honour the caller's deadline while the shared
+  event stream is opening.** The stream is opened with a context detached from
+  the caller's, so that one job finishing cannot close it under the others --
+  but the login and `GET /events` that open it ran under that detached context
+  too. Against a master that accepts connections and never answers (a silently
+  dropped route), the first job therefore waited out the HTTP timeout and
+  every retry instead of failing at its deadline. The open is now cancelled
+  when the caller's context ends, after which the job falls back to polling
+  as it does when the stream is unavailable; once open, the stream still
+  outlives the job that opened it.
+
 ## [0.6.0] - 2026-12-07
 
 Answers two questions papurika could already have answered and didn't: *what
