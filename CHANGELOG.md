@@ -115,6 +115,14 @@ Add entries here as you go, under these headings (drop the ones you don't use):
 - **`Watch(…, WatchJobDone)` waited for every minion** unless the first
   snapshot already had a return; it now stops at the first return that
   arrives while watching.
+- **A user without `@jobs` no longer triggers a fresh login on every job
+  poll.** salt refuses `GET /jobs` to such a user with a 401 worded
+  `Authentication failure of type "token" occurred for user <name>` -- a
+  permission refusal, but papurika read it as an expired token and logged in
+  again (a PAM authentication on the master) each time: 5 logins in one
+  verified run. It is now `ErrAuthDenied` with no re-login. And if a token
+  minted moments ago is refused in words papurika does not recognise, that is
+  reported as a denial too, rather than looping.
 - **A failed submit's result names the jid when the job may exist**, so `Run`
   never returns an error that mentions a jid without carrying it.
 - **`Run` and `ExecAsync` now honour the caller's deadline while the shared

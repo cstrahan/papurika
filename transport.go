@@ -247,7 +247,18 @@ func classify(r *httpResult) error {
 		return nil
 	case http.StatusUnauthorized:
 		// Distinguish authz denial (don't retry) from authn failure (re-auth).
-		if bodyContains(r.body, "Authorization error occurred") {
+		//
+		// Two markers mean "authenticated, not permitted". A refused publish
+		// says "Authorization error occurred". A refused runner or wheel call
+		// -- which is what GET /jobs is, for a user without @jobs -- says
+		// 'Authentication failure of type "token" occurred for user <name>.':
+		// worded as authentication, but salt only emits it from its
+		// runner_check / wheel_check, AFTER the token authenticated
+		// (salt/master.py). An invalid or expired token says the same words
+		// WITHOUT "for user" (salt/auth/__init__.py), or cherrypy's "No
+		// permission" -- and only those are worth a re-login. Verified on
+		// 3008.3, research/salt-test-cherrypy/out/28c, 28e.
+		if bodyContains(r.body, "Authorization error occurred") || bodyContains(r.body, "occurred for user") {
 			return apiError(ErrAuthDenied, r.status, r.contentType, string(r.body), r.module)
 		}
 		return apiError(ErrAuthFailure, r.status, r.contentType, string(r.body), r.module)
@@ -322,6 +333,21 @@ func backoff(p RetryPolicy, attempt int) time.Duration {
 }
 
 // asAPIError extracts an *APIError if present.
+// deniedDespiteFreshToken reclassifies an authentication failure that came back
+// for a token minted moments ago. A fresh token cannot have expired, so the
+// refusal is about permission, whatever words it uses: report it as
+// ErrAuthDenied so nothing re-logs-in in a loop. This is the backstop for salt
+// versions whose 401 body lacks the markers classify knows.
+func deniedDespiteFreshToken(err error) error {
+	ae, ok := asAPIError(err)
+	if !ok || ae.Kind != ErrAuthFailure {
+		return err
+	}
+	d := *ae
+	d.Kind = ErrAuthDenied
+	return &d
+}
+
 func asAPIError(err error) (*APIError, bool) {
 	var ae *APIError
 	if errors.As(err, &ae) {

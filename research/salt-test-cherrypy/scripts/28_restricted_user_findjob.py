@@ -15,6 +15,12 @@ does not exist in the image, so this creates the OS user (pam) first.
      (control: the user really is restricted).
   C. GET /jobs/<jid> as saltguest -> 401: the job cache needs @jobs.
   D. GET /events as saltguest -> 200, and it carries the check's events.
+  E. Contrast: an UNKNOWN token on GET /jobs/<jid> and POST / -> 401 with
+     cherrypy's "No permission -- see authorization schemes". The saltguest
+     401 in C instead says 'Authentication failure of type "token" occurred
+     FOR USER saltguest' -- salt emits that only from runner_check/wheel_check,
+     after the token authenticated. It is a permission refusal (re-login cannot
+     help); the "for user" is what tells the two apart.
 
 So a restricted user can send liveness checks and hear their answers on the
 event stream, but cannot read them back from the job cache.
@@ -73,3 +79,8 @@ import json
     "check_jid": jid, "seen": seen}, indent=2))
 print(json.dumps(seen, indent=2))
 
+c.banner("E. an unknown token, for contrast")
+bogus = "0" * 40
+c.record("28e_unknown_token_jobs_lookup", None, c.get(bogus, f"/jobs/{jid}"))
+ls = [{"client": "local_async", "tgt": "*", "fun": "test.ping"}]
+c.record("28f_unknown_token_submit", ls, c.post(bogus, ls))

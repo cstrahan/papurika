@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -181,3 +182,88 @@ func TestExecStatelessUsesEauthTrio(t *testing.T) {
 }
 
 func bytesContains(b []byte, s string) bool { return bodyContains(b, s) }
+
+// A valid token without permission for a runner-backed endpoint (GET /jobs
+// for a user without @jobs) gets a 401 that salt words as an authentication
+// failure "for user <name>" (captured, out/28c). It is a denial: re-logging in
+// cannot fix it, and doing so on every poll hammered the master's PAM.
+func TestPermissionRefusalIsDeniedWithoutRelogin(t *testing.T) {
+	var logins atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Server", "CherryPy/18")
+		switch {
+		case r.URL.Path == "/login":
+			logins.Add(1)
+			io.WriteString(w, loginBody(fmt.Sprintf("TOK%d", logins.Load())))
+		case strings.HasPrefix(r.URL.Path, "/jobs/"):
+			http.Error(w, `Authentication failure of type "token" occurred for user saltguest.`, http.StatusUnauthorized)
+		default:
+			http.Error(w, "nope", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	c := newTestClient(t, srv)
+	for i := 0; i < 3; i++ {
+		if _, err := c.Job(context.Background(), "20261218000000000001"); !errors.Is(err, ErrAuthDenied) {
+			t.Fatalf("err = %v, want ErrAuthDenied", err)
+		}
+	}
+	if n := logins.Load(); n != 1 {
+		t.Errorf("logins = %d, want 1: a permission refusal must not trigger re-login", n)
+	}
+}
+
+// An invalid or expired token is still re-authenticated once (captured,
+// out/28e: cherrypy's "No permission" for a token it does not know).
+func TestUnknownTokenStillReauthenticates(t *testing.T) {
+	var logins atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Server", "CherryPy/18")
+		switch {
+		case r.URL.Path == "/login":
+			logins.Add(1)
+			io.WriteString(w, loginBody(fmt.Sprintf("TOK%d", logins.Load())))
+		case strings.HasPrefix(r.URL.Path, "/jobs/"):
+			if r.Header.Get("X-Auth-Token") == "TOK1" {
+				http.Error(w, "No permission -- see authorization schemes", http.StatusUnauthorized)
+				return
+			}
+			io.WriteString(w, jobBody("20261218000000000001", []string{"m1"}, map[string]string{"m1": "true"}))
+		default:
+			http.Error(w, "nope", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	c := newTestClient(t, srv)
+	if _, err := c.Job(context.Background(), "20261218000000000001"); err != nil {
+		t.Fatalf("err = %v; an evicted token should be replaced and the call succeed", err)
+	}
+	if n := logins.Load(); n != 2 {
+		t.Errorf("logins = %d, want 2", n)
+	}
+}
+
+// The backstop: if a token minted moments ago is refused as an authentication
+// failure, in words papurika does not recognise, it is a permission problem.
+// Report it as a denial after the one re-login, not as a broken login.
+func TestFreshTokenRefusedIsDenied(t *testing.T) {
+	var logins atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Server", "CherryPy/18")
+		switch {
+		case r.URL.Path == "/login":
+			logins.Add(1)
+			io.WriteString(w, loginBody(fmt.Sprintf("TOK%d", logins.Load())))
+		default:
+			http.Error(w, "some other wording", http.StatusUnauthorized)
+		}
+	}))
+	defer srv.Close()
+	c := newTestClient(t, srv)
+	if _, err := c.Job(context.Background(), "20261218000000000001"); !errors.Is(err, ErrAuthDenied) {
+		t.Fatalf("GET: err = %v, want ErrAuthDenied", err)
+	}
+	if _, err := c.Exec(context.Background(), Local("*", "test.ping")); !errors.Is(err, ErrAuthDenied) {
+		t.Fatalf("POST: err = %v, want ErrAuthDenied", err)
+	}
+}

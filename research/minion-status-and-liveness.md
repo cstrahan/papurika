@@ -456,9 +456,15 @@ not 2); a minion that answers "running" has its own deadline pushed out by
 for every authenticated user, `whitelist=["saltutil.find_job"]` in
 `salt/master.py` and `salt/daemons/masterapi.py`), is refused `cmd.run` (`28b`,
 401), is refused `GET /jobs/<jid>` (`28c`, **401** — the job cache needs `@jobs`;
-note the body says `Authentication failure of type "token"`, not the
-`Authorization error occurred` a refused publish gets, so a client reads it as
-an expired token: papurika re-logs-in and retries once before giving up), and **does** receive `/events`, including the check's ret event
+note the body says `Authentication failure of type "token" occurred for user
+saltguest.`, not the `Authorization error occurred` a refused publish gets.
+papurika used to read that as an expired token and log in again — on every
+poll; one restricted-user run made 5 PAM logins. salt emits the "for user"
+form only from `runner_check` / `wheel_check`, after the token authenticated,
+while an unknown or expired token gets cherrypy's `No permission -- see
+authorization schemes` (`28e`/`28f`) or `…occurred.` without "for user"
+(`salt/auth/__init__.py`). papurika now classifies the former as a denial: 1
+login for the same run), and **does** receive `/events`, including the check's ret event
 (`28d`). So the client must not make the job-cache lookup a requirement for
 liveness: it trusts silence heard over an unbroken event stream, and uses the
 lookup only to cover a gap.

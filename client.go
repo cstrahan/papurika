@@ -371,7 +371,7 @@ func (c *Client) authedExec(ctx context.Context, p string, body []byte, class re
 			return nil, err
 		}
 		if cerr2 := classify(res); cerr2 != nil {
-			return nil, cerr2
+			return nil, deniedDespiteFreshToken(cerr2)
 		}
 		return res, nil
 	}
@@ -403,7 +403,7 @@ func (c *Client) authedGet(ctx context.Context, p string) (*httpResult, error) {
 				return nil, err
 			}
 			if cerr2 := classify(res); cerr2 != nil {
-				return nil, cerr2
+				return nil, deniedDespiteFreshToken(cerr2)
 			}
 			return res, nil
 		}

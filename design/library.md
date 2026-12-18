@@ -418,8 +418,10 @@ assumes JSON on non-2xx (`cherrypy_learnings.md` failure taxonomy):
 
 | Observed | Classified |
 |---|---|
-| 401 + HTML `"Authorization error occurred."` | `ErrAuthDenied` (cherrypy authz) |
-| 401 + "Please log in" / wrong password | `ErrAuthFailure` (authn → triggers re-auth, §D) |
+| 401 + HTML `"Authorization error occurred."` | `ErrAuthDenied` (cherrypy authz: a refused publish) |
+| 401 + HTML `Authentication failure of type "token" occurred for user <name>.` | `ErrAuthDenied` — despite the wording, salt emits this only from `runner_check` / `wheel_check`, *after* the token authenticated: e.g. `GET /jobs` for a user without `@jobs` (verified, `out/28c`). Re-login cannot help, and treating it as authn made every `/jobs` poll a fresh PAM login |
+| 401 + "No permission -- see authorization schemes" / `…occurred.` (no "for user") / wrong password | `ErrAuthFailure` (authn: unknown, evicted or expired token → triggers re-auth, §D; `out/28e`) |
+| 401 authn failure **again, with a token minted moments ago** | `ErrAuthDenied` — a fresh token cannot have expired, so the refusal is about permission whatever its wording (the backstop for bodies papurika does not recognise; never a re-login loop) |
 | **200** + `return[]=="Failed to authenticate"` | `ErrAuthDenied` (tornado authz — a *200*) |
 | 400 (HTML or JSON) | `ErrMalformed` (bad JSON body) |
 | 500 `"An unexpected error occurred"` | `ErrServerError` — the missing-fun/tgt cause is excluded by client-side validation before sending |

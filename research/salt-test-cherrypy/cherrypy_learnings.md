@@ -1143,6 +1143,14 @@ job cache. Full write-up, with the production evidence that prompted it, in
 - Auth failures → **401** with an **HTML body** (CherryPy error page), *not*
   JSON. A client must not assume a JSON body on non-2xx responses — check the
   status/content-type first.
+- **Three 401s, two meanings** (3008.3, `out/28b`, `28c`, `28e`/`28f`): a refused
+  publish says `Authorization error occurred.`; a valid token refused a
+  runner-backed endpoint (`GET /jobs` without `@jobs`) says
+  `Authentication failure of type "token" occurred for user <name>.` — both
+  are *permission* refusals. An unknown token says `No permission -- see
+  authorization schemes`, and an expired one `…occurred.` with no "for user"
+  (salt source) — only these mean "log in again". The "for user" form dates
+  from 2016, so every supported salt has it.
 - All success bodies were JSON (we requested `Accept: application/json`); the
   API also speaks YAML and urlencoded.
 

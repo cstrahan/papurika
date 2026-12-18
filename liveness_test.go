@@ -321,8 +321,8 @@ func TestLivenessUnconfirmableSilenceIsNotDeath(t *testing.T) {
 	if err == nil {
 		t.Fatal("want an error: liveness could not be determined")
 	}
-	if !errors.Is(err, ErrAuthFailure) {
-		t.Errorf("err = %v, want it to wrap the cause (the lookup's 401)", err)
+	if !errors.Is(err, ErrAuthDenied) {
+		t.Errorf("err = %v, want it to wrap the cause (the lookup's permission 401)", err)
 	}
 	cr := res.Commands[0]
 	if cr.Reason != ReasonLivenessUnavailable {
