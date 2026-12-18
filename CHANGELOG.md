@@ -25,6 +25,26 @@ Add entries here as you go, under these headings (drop the ones you don't use):
 ### Security    — vulnerability fixes
 -->
 
+## [0.7.0] - 2026-12-18
+
+Stops reporting working minions as dead. On a loaded master, papurika's
+2-second liveness check timed out on minions that were still running the job,
+and settled them as non-responders that then finished with retcode 0. The
+check now works the way salt's own CLI does -- asynchronously, on salt's own
+`timeout` and `gather_job_timeout` -- needs two failed checks before it settles
+a minion, and says *why* it settled one (`cause`). A check that cannot be run
+is no longer taken as evidence: papurika says it cannot tell, rather than
+guess.
+
+Around that: `Watch` covers every jid it is given, `kill` stops publishing to
+the whole fleet, client-side batching stops dropping minions from the result,
+a bad runner call is a failure, and a user without `@jobs` no longer logs in
+again on every poll.
+
+Minor, with breaking changes to the Go API and CLI behaviour (pre-1.0): see the
+migration notes under **Changed**. The `papurika.dev/result/v1` schema gains one
+optional field, `cause`; nothing in it is renamed or removed.
+
 ### Changed
 
 - **A minion is reported as not responding only on evidence, and on the
@@ -690,7 +710,8 @@ First public release. Pre-1.0: expect breaking changes while the design settles.
   deadline (exit 124). An unanswered probe is no longer taken as evidence that a
   minion is down.
 
-[Unreleased]: https://github.com/cstrahan/papurika/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/cstrahan/papurika/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/cstrahan/papurika/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/cstrahan/papurika/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/cstrahan/papurika/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/cstrahan/papurika/compare/v0.3.0...v0.4.0
