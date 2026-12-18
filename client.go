@@ -41,9 +41,10 @@ type Client struct {
 
 	// One /events connection per Client, refcounted by in-flight gathers.
 	// See acquireEvents.
-	evMu     sync.Mutex
-	evStream *EventStream
-	evRefs   int
+	evMu      sync.Mutex
+	evStream  *EventStream
+	evRefs    int
+	evOpening *eventsOpen // non-nil while one caller opens the stream
 }
 
 type options struct {

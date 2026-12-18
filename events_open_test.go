@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -131,5 +132,90 @@ func TestSharedStreamOutlivesTheJobThatOpenedIt(t *testing.T) {
 	}
 	if n := srv.opens.Load(); n != 1 {
 		t.Errorf("/events connections = %d, want 1", n)
+	}
+}
+
+// Only one caller opens the stream; the others wait for it. Each waiter must
+// wait under its OWN deadline, not under the opener's -- here the opener has
+// none at all, and the open never finishes.
+func TestAcquireEventsWaiterHonoursItsOwnDeadline(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Server", "CherryPy/18")
+		switch r.URL.Path {
+		case "/login":
+			io.WriteString(w, loginBody("TOK1"))
+		case "/events":
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-r.Context().Done() // never send headers
+		default:
+			http.Error(w, "nope", http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := sharedClient(t, srv)
+
+	openerCtx, cancelOpener := context.WithCancel(context.Background())
+	defer cancelOpener()
+	go c.acquireEvents(openerCtx) // no deadline: would hold the open forever
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the opener never reached GET /events")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	stream, release := c.acquireEvents(ctx)
+	defer release()
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("a waiter with a 200ms deadline waited %s for another caller's open", elapsed)
+	}
+	if stream != nil {
+		t.Error("a waiter that gave up must not be handed a stream")
+	}
+}
+
+// When the opener gives up, a caller that is still waiting takes over the open
+// rather than inheriting the abandonment.
+func TestAcquireEventsWaiterTakesOverAnAbandonedOpen(t *testing.T) {
+	var opens atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Server", "CherryPy/18")
+		switch r.URL.Path {
+		case "/login":
+			io.WriteString(w, loginBody("TOK1"))
+		case "/events":
+			if opens.Add(1) == 1 {
+				<-r.Context().Done() // the first open hangs
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		default:
+			http.Error(w, "nope", http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := sharedClient(t, srv)
+
+	openerCtx, cancelOpener := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancelOpener()
+	go c.acquireEvents(openerCtx)
+	for opens.Load() == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	stream, release := c.acquireEvents(ctx)
+	defer release()
+	if stream == nil {
+		t.Fatal("the waiter should have opened the stream after the opener gave up")
 	}
 }

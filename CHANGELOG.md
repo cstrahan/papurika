@@ -38,6 +38,12 @@ Add entries here as you go, under these headings (drop the ones you don't use):
   as it does when the stream is unavailable; once open, the stream still
   outlives the job that opened it.
 
+  The same held for every *other* job started while the first was opening
+  the stream: they waited for it under a lock, with no deadline of their
+  own. Opening is now single-flight -- one caller opens, the rest wait under
+  their own contexts; if the opener gives up, a waiting caller takes the open
+  over, and if the open fails, every waiter falls back to polling at once.
+
 ## [0.6.0] - 2026-12-07
 
 Answers two questions papurika could already have answered and didn't: *what

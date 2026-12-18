@@ -214,21 +214,61 @@ func (es *EventStream) pulseReconnect() {
 // deadline never fires. So the open runs under a context the caller's
 // cancellation reaches, and that link is cut once the stream is up.
 //
+// Only one caller opens at a time; the others wait for that open to finish.
+// Each waiter waits under its OWN context: a caller with a short deadline must
+// not be held hostage by an opener with a long one (or none). If the opener
+// gives up, a caller still waiting takes the open over rather than inheriting
+// the abandonment; if the open FAILS, every waiter falls back to polling with
+// it rather than queueing up to fail the same way one after another.
+//
 // Returns (nil, no-op) if the stream cannot be opened, or the caller gave up
 // while it was opening; callers fall back to polling.
 func (c *Client) acquireEvents(ctx context.Context) (*EventStream, func()) {
-	c.evMu.Lock()
-	defer c.evMu.Unlock()
-
-	if c.evStream != nil && c.evStream.ctx.Err() == nil {
-		c.evRefs++
-		return c.evStream, c.releaseEvents
+	for {
+		c.evMu.Lock()
+		if c.evStream != nil && c.evStream.ctx.Err() == nil {
+			c.evRefs++
+			c.evMu.Unlock()
+			return c.evStream, c.releaseEvents
+		}
+		if a := c.evOpening; a != nil {
+			c.evMu.Unlock()
+			select {
+			case <-a.done:
+				if a.failed {
+					return nil, func() {}
+				}
+				continue // opened (take a ref) or abandoned (take it over)
+			case <-ctx.Done():
+				return nil, func() {}
+			}
+		}
+		// Either first use, or the previous stream died for good; open a new one.
+		a := &eventsOpen{done: make(chan struct{})}
+		c.evOpening = a
+		c.evMu.Unlock()
+		return c.openEvents(ctx, a)
 	}
-	// Either first use, or the previous stream died for good; open a new one.
+}
+
+// eventsOpen is one in-flight open of the shared stream, for callers to wait on.
+type eventsOpen struct {
+	done   chan struct{}
+	failed bool // the open failed (not merely abandoned by its caller)
+}
+
+// openEvents performs the open recorded in a, then publishes the outcome.
+func (c *Client) openEvents(ctx context.Context, a *eventsOpen) (*EventStream, func()) {
 	openCtx, abort := context.WithCancel(context.WithoutCancel(ctx))
 	stop := context.AfterFunc(ctx, abort)
 	stream, err := c.Events(openCtx)
-	if !stop() {
+	abandoned := !stop()
+
+	c.evMu.Lock()
+	defer c.evMu.Unlock()
+	defer close(a.done)
+	c.evOpening = nil
+	if abandoned {
 		// The caller's context ended during the open, and abort has run (or
 		// is about to) -- which also cancels a stream that did open, since
 		// its context derives from openCtx. Don't keep a stream that is
@@ -242,6 +282,7 @@ func (c *Client) acquireEvents(ctx context.Context) (*EventStream, func()) {
 	}
 	if err != nil {
 		abort()
+		a.failed = true
 		c.log.Debug("event stream unavailable; falling back to polling", "err", err)
 		return nil, func() {}
 	}
